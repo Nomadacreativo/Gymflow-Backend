@@ -102,9 +102,24 @@
         "timestamp": { "type": "string", "maxLength": 50 }
       },
       "required": ["type", "title", "description", "severity", "timestamp"]
+    },
+    "AdminProfile": {
+      "title": "Admin Profile",
+      "description": "Authorized RBAC role record for gym administrators and staff.",
+      "type": "object",
+      "properties": {
+        "role": { "type": "string", "enum": ["superadmin", "admin", "user"] },
+        "active": { "type": "boolean" },
+        "email": { "type": "string", "maxLength": 100 }
+      },
+      "required": ["role", "active"]
     }
   },
   "firestore": {
+    "admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminProfile" },
+      "description": "Server-managed RBAC role assignments for authenticated staff"
+    },
     "members/{memberId}": {
       "schema": { "$ref": "#/entities/Member" },
       "description": "Collection of gym members"

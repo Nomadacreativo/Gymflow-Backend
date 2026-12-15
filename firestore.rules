@@ -7,23 +7,65 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
-    // Authentication & RBAC Helpers
+    // ==========================================
+    // CORE AUTHENTICATION & RBAC HELPERS
+    // ==========================================
+
     function isSignedIn() {
       return request.auth != null;
     }
 
-    function isAdmin() {
-      return isSignedIn() && (
-        (
-          request.auth.token.email == 'inoxone.art@gmail.com' &&
-          request.auth.token.email_verified == true
-        ) ||
-        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+    function hasVerifiedEmail() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrapSuperAdmin() {
+      return hasVerifiedEmail() && request.auth.token.email == 'inoxone.art@gmail.com';
+    }
+
+    function adminDocPath() {
+      return /databases/$(database)/documents/admins/$(request.auth.uid);
+    }
+
+    function hasActiveAdminRecord() {
+      return hasVerifiedEmail()
+        && exists(adminDocPath())
+        && (!('active' in get(adminDocPath()).data) || get(adminDocPath()).data.active == true);
+    }
+
+    function hasAdminRole(allowedRoles) {
+      return hasActiveAdminRecord() && (
+        ('role' in get(adminDocPath()).data && get(adminDocPath()).data.role in allowedRoles) ||
+        (!('role' in get(adminDocPath()).data) && ('admin' in allowedRoles))
       );
     }
 
+    function isSuperAdmin() {
+      return isBootstrapSuperAdmin() || hasAdminRole(['superadmin']);
+    }
+
+    function isAdmin() {
+      return isBootstrapSuperAdmin() || hasAdminRole(['superadmin', 'admin']);
+    }
+
+    function hasStaffAccess() {
+      return isBootstrapSuperAdmin() || hasAdminRole(['superadmin', 'admin', 'user']);
+    }
+
+    // ==========================================
+    // PAYLOAD & PATH VALIDATION PRIMITIVES
+    // ==========================================
+
     function incoming() {
       return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function affectedKeys() {
+      return incoming().diff(existing()).affectedKeys();
     }
 
     function isValidId(id) {
@@ -38,16 +80,43 @@ service cloud.firestore {
       return (field in data) && data[field] is string && data[field].size() > 0 && data[field].size() <= maxLen;
     }
 
-    // Member Validation (synced with firebase-blueprint.json)
+    function isRequiredEmail(data, field, maxLen) {
+      return isRequiredString(data, field, maxLen) && data[field].matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$');
+    }
+
+    function isOptionalHttpsUrl(data, field, maxLen) {
+      return !(field in data) || (
+        data[field] is string
+        && data[field].size() <= maxLen
+        && (data[field].size() == 0 || data[field].matches('^https://[^\\s]+$'))
+      );
+    }
+
+    function isOptionalBoundedStringList(data, field, maxItems, maxItemLen) {
+      return !(field in data) || (
+        data[field] is list
+        && data[field].size() <= maxItems
+        && (
+          data[field].size() == 0 ||
+          (data[field][0] is string && data[field][0].size() <= maxItemLen)
+        )
+      );
+    }
+
+    // ==========================================
+    // ENTITY VALIDATION BLUEPRINTS
+    // ==========================================
+
     function isValidMember(data) {
-      return data.keys().hasOnly([
+      return data.keys().hasAll(['name', 'email', 'plan', 'status'])
+        && data.keys().hasOnly([
           'id', 'name', 'email', 'avatar', 'plan', 'renewalDate',
           'bioStatus', 'lastAccess', 'location', 'status', 'phone'
         ])
         && isOptionalString(data, 'id', 50)
         && isRequiredString(data, 'name', 100)
-        && isRequiredString(data, 'email', 100)
-        && isOptionalString(data, 'avatar', 1000)
+        && isRequiredEmail(data, 'email', 100)
+        && isOptionalHttpsUrl(data, 'avatar', 1000)
         && isRequiredString(data, 'plan', 50)
         && isOptionalString(data, 'renewalDate', 50)
         && (!('bioStatus' in data) || data.bioStatus in ['Registrada', 'Pendiente'])
@@ -57,9 +126,9 @@ service cloud.firestore {
         && isOptionalString(data, 'phone', 20);
     }
 
-    // Access Event Validation
     function isValidAccessEvent(data) {
-      return data.keys().hasOnly([
+      return data.keys().hasAll(['time', 'memberName', 'memberId', 'terminal', 'status', 'detail'])
+        && data.keys().hasOnly([
           'id', 'time', 'memberName', 'memberId', 'avatar',
           'terminal', 'status', 'detail', 'isNew'
         ])
@@ -67,16 +136,16 @@ service cloud.firestore {
         && isRequiredString(data, 'time', 20)
         && isRequiredString(data, 'memberName', 100)
         && isRequiredString(data, 'memberId', 50)
-        && isOptionalString(data, 'avatar', 1000)
+        && isOptionalHttpsUrl(data, 'avatar', 1000)
         && isRequiredString(data, 'terminal', 100)
         && (data.status in ['APROBADO', 'RECHAZADO', 'VERIFICANDO'])
         && isRequiredString(data, 'detail', 200)
         && (!('isNew' in data) || data.isNew is bool);
     }
 
-    // Plan Validation
     function isValidPlan(data) {
-      return data.keys().hasOnly([
+      return data.keys().hasAll(['name', 'price', 'period'])
+        && data.keys().hasOnly([
           'id', 'name', 'tag', 'isPopular', 'price', 'period',
           'intervalDescription', 'discountNote', 'benefits',
           'excludedBenefits', 'activeMembers'
@@ -85,18 +154,18 @@ service cloud.firestore {
         && isRequiredString(data, 'name', 100)
         && isOptionalString(data, 'tag', 50)
         && (!('isPopular' in data) || data.isPopular is bool)
-        && ('price' in data && data.price is number && data.price >= 0 && data.price <= 1000000)
+        && (data.price is number && data.price >= 0 && data.price <= 1000000)
         && isRequiredString(data, 'period', 50)
         && isOptionalString(data, 'intervalDescription', 100)
         && isOptionalString(data, 'discountNote', 100)
-        && (!('benefits' in data) || (data.benefits is list && data.benefits.size() <= 30))
-        && (!('excludedBenefits' in data) || (data.excludedBenefits is list && data.excludedBenefits.size() <= 30))
-        && (!('activeMembers' in data) || (data.activeMembers is number && data.activeMembers >= 0));
+        && isOptionalBoundedStringList(data, 'benefits', 30, 200)
+        && isOptionalBoundedStringList(data, 'excludedBenefits', 30, 200)
+        && (!('activeMembers' in data) || (data.activeMembers is number && data.activeMembers >= 0 && data.activeMembers <= 100000));
     }
 
-    // Terminal Validation
     function isValidTerminal(data) {
-      return data.keys().hasOnly([
+      return data.keys().hasAll(['name', 'model', 'zone', 'status'])
+        && data.keys().hasOnly([
           'id', 'name', 'model', 'zone', 'ip', 'port',
           'status', 'lastPingMs', 'hmacKey', 'capacity', 'activeUsers'
         ])
@@ -110,12 +179,12 @@ service cloud.firestore {
         && (!('lastPingMs' in data) || (data.lastPingMs is number && data.lastPingMs >= 0 && data.lastPingMs <= 60000))
         && isOptionalString(data, 'hmacKey', 100)
         && isOptionalString(data, 'capacity', 50)
-        && (!('activeUsers' in data) || (data.activeUsers is number && data.activeUsers >= 0));
+        && (!('activeUsers' in data) || (data.activeUsers is number && data.activeUsers >= 0 && data.activeUsers <= 100000));
     }
 
-    // Instructor Validation
     function isValidInstructor(data) {
-      return data.keys().hasOnly([
+      return data.keys().hasAll(['name', 'specialty', 'email'])
+        && data.keys().hasOnly([
           'id', 'name', 'specialty', 'rating', 'activeClasses',
           'attendanceRate', 'bioEnrolled', 'terminalsCount',
           'schedule', 'email', 'phone', 'avatar'
@@ -128,15 +197,15 @@ service cloud.firestore {
         && isOptionalString(data, 'attendanceRate', 20)
         && (!('bioEnrolled' in data) || data.bioEnrolled is bool)
         && (!('terminalsCount' in data) || (data.terminalsCount is number && data.terminalsCount >= 0 && data.terminalsCount <= 500))
-        && (!('schedule' in data) || (data.schedule is list && data.schedule.size() <= 30))
-        && isRequiredString(data, 'email', 100)
+        && isOptionalBoundedStringList(data, 'schedule', 30, 100)
+        && isRequiredEmail(data, 'email', 100)
         && isOptionalString(data, 'phone', 20)
-        && isOptionalString(data, 'avatar', 1000);
+        && isOptionalHttpsUrl(data, 'avatar', 1000);
     }
 
-    // System Alert Validation
     function isValidAlert(data) {
-      return data.keys().hasOnly([
+      return data.keys().hasAll(['type', 'title', 'description', 'severity', 'timestamp'])
+        && data.keys().hasOnly([
           'id', 'type', 'title', 'description',
           'actionText', 'severity', 'timestamp'
         ])
@@ -149,50 +218,100 @@ service cloud.firestore {
         && isRequiredString(data, 'timestamp', 50);
     }
 
-    // Admin roster (read-only self check; writes only via server/console)
+    // ==========================================
+    // COLLECTION ACCESS RULES (DENIAL-OF-WALLET ORDER)
+    // ==========================================
+
+    // Admin roster (self-read or Super Admin audit; client writes permanently blocked)
     match /admins/{adminId} {
-      allow read: if isSignedIn() && request.auth.uid == adminId;
-      allow write: if false;
+      allow get: if hasVerifiedEmail() && isValidId(adminId) && (request.auth.uid == adminId || isSuperAdmin());
+      allow list: if hasVerifiedEmail() && isSuperAdmin();
+      allow create, update, delete: if false;
     }
 
+    // Connection health check sentinel (single-doc get only)
     match /test/{testId} {
-      allow read: if isAdmin();
+      allow get: if hasVerifiedEmail() && isValidId(testId) && hasStaffAccess();
+      allow list, write: if false;
     }
 
+    // Gym members (PII-protected; staff/admins/superadmins manage roster)
     match /members/{memberId} {
-      allow read: if isAdmin();
-      allow create, update: if isAdmin() && isValidId(memberId) && isValidMember(incoming());
-      allow delete: if isAdmin() && isValidId(memberId);
+      allow get: if hasVerifiedEmail() && isValidId(memberId) && hasStaffAccess();
+      allow list: if hasVerifiedEmail() && hasStaffAccess();
+      allow create: if hasVerifiedEmail() && isValidId(memberId) && isValidMember(incoming()) && hasStaffAccess();
+      allow update: if hasVerifiedEmail() && isValidId(memberId) && isValidMember(incoming()) && (
+        (isSuperAdmin() && affectedKeys().hasOnly([
+          'id', 'name', 'email', 'avatar', 'plan', 'renewalDate',
+          'bioStatus', 'lastAccess', 'location', 'status', 'phone'
+        ])) ||
+        (hasStaffAccess() && affectedKeys().hasOnly([
+          'status', 'bioStatus', 'lastAccess', 'plan', 'renewalDate', 'location', 'phone'
+        ]))
+      );
+      allow delete: if hasVerifiedEmail() && isValidId(memberId) && hasStaffAccess();
     }
 
-    match /accessEvents/{eventId} {
-      allow read: if isAdmin();
-      allow create, update: if isAdmin() && isValidId(eventId) && isValidAccessEvent(incoming());
-      allow delete: if isAdmin() && isValidId(eventId);
-    }
-
+    // Membership plans (staff can read active subscriptions; only Super Admin mutates)
     match /plans/{planId} {
-      allow read: if isAdmin();
-      allow create, update: if isAdmin() && isValidId(planId) && isValidPlan(incoming());
-      allow delete: if isAdmin() && isValidId(planId);
+      allow get: if hasVerifiedEmail() && isValidId(planId) && hasStaffAccess();
+      allow list: if hasVerifiedEmail() && hasStaffAccess();
+      allow create: if hasVerifiedEmail() && isValidId(planId) && isValidPlan(incoming()) && isSuperAdmin();
+      allow update: if hasVerifiedEmail() && isValidId(planId) && isValidPlan(incoming()) && isSuperAdmin() && affectedKeys().hasOnly([
+        'id', 'name', 'tag', 'isPopular', 'price', 'period',
+        'intervalDescription', 'discountNote', 'benefits',
+        'excludedBenefits', 'activeMembers'
+      ]);
+      allow delete: if hasVerifiedEmail() && isValidId(planId) && isSuperAdmin();
     }
 
+    // Biometric access audit events (staff can log enrollment events; admins read; Super Admin manages)
+    match /accessEvents/{eventId} {
+      allow get: if hasVerifiedEmail() && isValidId(eventId) && isAdmin();
+      allow list: if hasVerifiedEmail() && isAdmin();
+      allow create: if hasVerifiedEmail() && isValidId(eventId) && isValidAccessEvent(incoming()) && hasStaffAccess();
+      allow update: if hasVerifiedEmail() && isValidId(eventId) && isValidAccessEvent(incoming()) && isSuperAdmin() && affectedKeys().hasOnly([
+        'id', 'time', 'memberName', 'memberId', 'avatar',
+        'terminal', 'status', 'detail', 'isNew'
+      ]);
+      allow delete: if hasVerifiedEmail() && isValidId(eventId) && isSuperAdmin();
+    }
+
+    // Edge Connector ZKTeco terminals (admins read; only Super Admin mutates)
     match /terminals/{terminalId} {
-      allow read: if isAdmin();
-      allow create, update: if isAdmin() && isValidId(terminalId) && isValidTerminal(incoming());
-      allow delete: if isAdmin() && isValidId(terminalId);
+      allow get: if hasVerifiedEmail() && isValidId(terminalId) && isAdmin();
+      allow list: if hasVerifiedEmail() && isAdmin();
+      allow create: if hasVerifiedEmail() && isValidId(terminalId) && isValidTerminal(incoming()) && isSuperAdmin();
+      allow update: if hasVerifiedEmail() && isValidId(terminalId) && isValidTerminal(incoming()) && isSuperAdmin() && affectedKeys().hasOnly([
+        'id', 'name', 'model', 'zone', 'ip', 'port',
+        'status', 'lastPingMs', 'hmacKey', 'capacity', 'activeUsers'
+      ]);
+      allow delete: if hasVerifiedEmail() && isValidId(terminalId) && isSuperAdmin();
     }
 
+    // Instructors & coaches (admins read; only Super Admin mutates)
     match /instructors/{instructorId} {
-      allow read: if isAdmin();
-      allow create, update: if isAdmin() && isValidId(instructorId) && isValidInstructor(incoming());
-      allow delete: if isAdmin() && isValidId(instructorId);
+      allow get: if hasVerifiedEmail() && isValidId(instructorId) && isAdmin();
+      allow list: if hasVerifiedEmail() && isAdmin();
+      allow create: if hasVerifiedEmail() && isValidId(instructorId) && isValidInstructor(incoming()) && isSuperAdmin();
+      allow update: if hasVerifiedEmail() && isValidId(instructorId) && isValidInstructor(incoming()) && isSuperAdmin() && affectedKeys().hasOnly([
+        'id', 'name', 'specialty', 'rating', 'activeClasses',
+        'attendanceRate', 'bioEnrolled', 'terminalsCount',
+        'schedule', 'email', 'phone', 'avatar'
+      ]);
+      allow delete: if hasVerifiedEmail() && isValidId(instructorId) && isSuperAdmin();
     }
 
+    // System alerts (admins read; only Super Admin mutates)
     match /alerts/{alertId} {
-      allow read: if isAdmin();
-      allow create, update: if isAdmin() && isValidId(alertId) && isValidAlert(incoming());
-      allow delete: if isAdmin() && isValidId(alertId);
+      allow get: if hasVerifiedEmail() && isValidId(alertId) && isAdmin();
+      allow list: if hasVerifiedEmail() && isAdmin();
+      allow create: if hasVerifiedEmail() && isValidId(alertId) && isValidAlert(incoming()) && isSuperAdmin();
+      allow update: if hasVerifiedEmail() && isValidId(alertId) && isValidAlert(incoming()) && isSuperAdmin() && affectedKeys().hasOnly([
+        'id', 'type', 'title', 'description',
+        'actionText', 'severity', 'timestamp'
+      ]);
+      allow delete: if hasVerifiedEmail() && isValidId(alertId) && isSuperAdmin();
     }
   }
 }
