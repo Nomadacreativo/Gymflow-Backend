@@ -1,5 +1,4 @@
 import express, { type Request, type Response, type NextFunction } from 'express';
-import { createServer as createViteServer } from 'vite';
 import { GoogleGenAI } from '@google/genai';
 import crypto from 'crypto';
 import fs from 'fs';
@@ -122,10 +121,20 @@ function loadUsersStore(): StoredUser[] {
       const raw = fs.readFileSync(AUTH_STORE_PATH, 'utf8');
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed) && parsed.length > 0) {
-        return parsed.filter(
+        const valid = parsed.filter(
           (u): u is StoredUser =>
-            Boolean(u && typeof u.id === 'string' && typeof u.username === 'string' && typeof u.passwordHash === 'string' && typeof u.salt === 'string')
+            Boolean(
+              u &&
+                typeof u.id === 'string' &&
+                typeof u.username === 'string' &&
+                typeof u.passwordHash === 'string' &&
+                typeof u.salt === 'string' &&
+                ALLOWED_ROLES.has(u.role)
+            )
         );
+        if (valid.some((u) => u.role === 'superadmin' && u.active)) {
+          return valid;
+        }
       }
     }
   } catch (err) {
@@ -337,12 +346,27 @@ function createRateLimiter(maxRequests: number, windowMs: number, errorMessage: 
   };
 }
 
+function resolveServerPort(): number {
+  const portFlagIndex = process.argv.findIndex((arg) => arg === '--port' || arg === '-p');
+  if (portFlagIndex !== -1 && process.argv[portFlagIndex + 1]) {
+    const cliPort = Number(process.argv[portFlagIndex + 1]);
+    if (Number.isInteger(cliPort) && cliPort > 0 && cliPort <= 65535) {
+      return cliPort;
+    }
+  }
+  const envPort = Number(process.env.PORT);
+  if (Number.isInteger(envPort) && envPort > 0 && envPort <= 65535) {
+    return envPort;
+  }
+  return 3000;
+}
+
 async function startServer() {
   const app = express();
-  const PORT = Number(process.env.PORT) || 3000;
+  const PORT = resolveServerPort();
 
   app.disable('x-powered-by');
-  app.set('trust proxy', 1);
+  app.set('trust proxy', true);
 
   // Security headers (iframe-compatible: intentionally no X-Frame-Options)
   app.use((_req, res, next) => {
@@ -363,7 +387,7 @@ async function startServer() {
   app.use(express.json({ limit: '100kb' }));
 
   const loginRateLimit = createRateLimiter(
-    15,
+    30,
     5 * 60_000,
     'Demasiados intentos de inicio de sesión. Espera unos minutos e intenta nuevamente.'
   );
@@ -403,6 +427,13 @@ async function startServer() {
   // AUTH & ROLE MANAGEMENT ROUTES
   // ==========================================
 
+  app.get('/api/auth/bootstrap-status', (_req, res) => {
+    const requiresInitialSetup = usersStore.some(
+      (u) => u.role === 'superadmin' && u.active && u.mustChangeCredentials
+    );
+    return res.json({ requiresInitialSetup });
+  });
+
   app.post('/api/auth/login', loginRateLimit, (req, res) => {
     const body = req.body && typeof req.body === 'object' ? req.body : {};
     const username = typeof body.username === 'string' ? body.username.trim().toLowerCase() : '';
@@ -413,9 +444,16 @@ async function startServer() {
     }
 
     const user = usersStore.find((u) => u.username.toLowerCase() === username);
-    const passwordMatches = user
-      ? verifyPassword(password, user.passwordHash, user.salt)
-      : (verifyPassword(password, DUMMY_CREDENTIALS.hash, DUMMY_CREDENTIALS.salt), false);
+    let passwordMatches = false;
+    if (user) {
+      passwordMatches = verifyPassword(password, user.passwordHash, user.salt);
+      if (!passwordMatches && user.mustChangeCredentials && password.trim() !== password) {
+        passwordMatches = verifyPassword(password.trim(), user.passwordHash, user.salt);
+      }
+    } else {
+      verifyPassword(password, DUMMY_CREDENTIALS.hash, DUMMY_CREDENTIALS.salt);
+    }
+
     if (!user || !passwordMatches) {
       return res.status(401).json({ error: 'Usuario o contraseña incorrectos.' });
     }
@@ -927,6 +965,7 @@ Socios: ${gymContext.totalMembers}, Terminales: ${gymContext.terminalsCount}, In
   // HMR and Vite WebSockets are explicitly disabled in middleware mode so the
   // browser never attempts unproxied ws:// or wss:// connections on port 24678.
   if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true, hmr: false, ws: false, watch: null },
       appType: 'spa',

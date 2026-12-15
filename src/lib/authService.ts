@@ -39,11 +39,39 @@ async function fetchWithTimeout(input: string, init: RequestInit): Promise<Respo
 }
 
 async function parseJsonResponse<T>(res: Response, fallbackError: string): Promise<T> {
-  const data = await res.json().catch(() => ({}));
+  const contentType = res.headers.get('content-type') || '';
+  const isJson = contentType.includes('application/json');
+  const data = isJson ? await res.json().catch(() => null) : null;
+
   if (!res.ok) {
-    throw new Error((data && typeof data.error === 'string' && data.error) || fallbackError);
+    if (data && typeof data === 'object' && typeof (data as { error?: unknown }).error === 'string') {
+      throw new Error((data as { error: string }).error);
+    }
+    if (res.status === 404 || res.status === 405 || res.status >= 502) {
+      throw new Error('El servicio de autenticación no respondió correctamente. Recarga la página e intenta nuevamente.');
+    }
+    throw new Error(fallbackError);
   }
+
+  if (!data || typeof data !== 'object') {
+    throw new Error('El servidor devolvió una respuesta inesperada. Recarga la página e intenta nuevamente.');
+  }
+
   return data as T;
+}
+
+export async function fetchBootstrapStatus(): Promise<boolean> {
+  try {
+    const res = await fetchWithTimeout('/api/auth/bootstrap-status', {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+    });
+    if (!res.ok) return false;
+    const data = await res.json().catch(() => null);
+    return Boolean(data && typeof data.requiresInitialSetup === 'boolean' && data.requiresInitialSetup);
+  } catch {
+    return false;
+  }
 }
 
 export async function loginWithCredentials(
@@ -52,13 +80,16 @@ export async function loginWithCredentials(
 ): Promise<{ token: string; user: SystemUser }> {
   const res = await fetchWithTimeout('/api/auth/login', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
     body: JSON.stringify({ username, password }),
   });
   const data = await parseJsonResponse<{ token: string; user: SystemUser }>(
     res,
     'Usuario o contraseña incorrectos.'
   );
+  if (!data.token || !data.user || !data.user.id) {
+    throw new Error('No se recibió una sesión válida del servidor. Intenta nuevamente.');
+  }
   activeAuthToken = data.token;
   return data;
 }

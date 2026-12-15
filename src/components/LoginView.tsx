@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ShieldCheck,
   Lock,
@@ -11,7 +11,7 @@ import {
   Server
 } from 'lucide-react';
 import { SystemUser } from '../types';
-import { loginWithCredentials } from '../lib/authService';
+import { fetchBootstrapStatus, loginWithCredentials } from '../lib/authService';
 import gymflowIcon from '../assets/images/gymflow_app_icon_1788414825210.jpg';
 
 interface LoginViewProps {
@@ -24,6 +24,17 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
   const [showPassword, setShowPassword] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [requiresInitialSetup, setRequiresInitialSetup] = useState(true);
+
+  useEffect(() => {
+    let active = true;
+    fetchBootstrapStatus().then((flag) => {
+      if (active) setRequiresInitialSetup(flag);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -37,12 +48,25 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
     setIsLoading(true);
     try {
       const { user } = await loginWithCredentials(cleanUser, password);
+      if (!user || !user.id) {
+        throw new Error('No se pudo validar la sesión del usuario. Intenta nuevamente.');
+      }
       onLoginSuccess(user);
-    } catch (err: any) {
-      setErrorMessage(err?.message || 'Credenciales inválidas. Verifica tus datos e inténtalo nuevamente.');
+    } catch (err: unknown) {
+      setErrorMessage(
+        err instanceof Error && err.message
+          ? err.message
+          : 'Credenciales inválidas. Verifica tus datos e inténtalo nuevamente.'
+      );
     } finally {
       setIsLoading(false);
     }
+  };
+
+  const handleFillInitialCredentials = () => {
+    setUsername('admin');
+    setPassword('admin');
+    setErrorMessage(null);
   };
 
   return (
@@ -107,6 +131,9 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
                   id="gymflow-login-username"
                   type="text"
                   autoComplete="username"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
                   required
                   maxLength={40}
                   value={username}
@@ -130,6 +157,9 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
                   id="gymflow-login-password"
                   type={showPassword ? 'text' : 'password'}
                   autoComplete="current-password"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
                   required
                   maxLength={128}
                   value={password}
@@ -168,18 +198,29 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
           </form>
 
           {/* Initial Super Admin bootstrap hint */}
-          <div className="mt-6 pt-5 border-t border-[#35007f]/60">
-            <div className="p-3.5 rounded-2xl bg-[#140039] border border-[#35007f] text-[11px] text-[#c4c9ac] leading-relaxed">
-              <div className="flex items-center gap-2 text-white font-semibold mb-1">
-                <Server className="w-3.5 h-3.5 text-[#00E5FF]" />
-                <span>Acceso Inicial de Super Administrador</span>
+          {requiresInitialSetup && (
+            <div className="mt-6 pt-5 border-t border-[#35007f]/60">
+              <div className="p-3.5 rounded-2xl bg-[#140039] border border-[#35007f] text-[11px] text-[#c4c9ac] leading-relaxed">
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <div className="flex items-center gap-2 text-white font-semibold">
+                    <Server className="w-3.5 h-3.5 text-[#00E5FF]" />
+                    <span>Acceso Inicial de Super Administrador</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleFillInitialCredentials}
+                    className="px-2.5 py-1 rounded-full bg-[#290065] hover:bg-[#35007f] text-[#c3f400] border border-[#c3f400]/40 text-[10px] font-bold transition-colors shrink-0"
+                  >
+                    Usar admin / admin
+                  </button>
+                </div>
+                <p>
+                  En el primer ingreso utiliza usuario <strong className="font-mono text-[#c3f400]">admin</strong> y contraseña{' '}
+                  <strong className="font-mono text-[#c3f400]">admin</strong>. Una vez dentro, podrás actualizar tus credenciales y crear perfiles adicionales.
+                </p>
               </div>
-              <p>
-                En el primer ingreso utiliza usuario <strong className="font-mono text-[#c3f400]">admin</strong> y contraseña{' '}
-                <strong className="font-mono text-[#c3f400]">admin</strong>. Una vez dentro, podrás actualizar tus credenciales y crear perfiles adicionales.
-              </p>
             </div>
-          </div>
+          )}
         </div>
 
         <p className="text-center text-[11px] text-[#c4c9ac]/70 mt-5">
