@@ -23,6 +23,7 @@ import {
   deleteGoogleCalendarEvent 
 } from '../lib/googleCalendarService';
 import { getCachedAccessToken } from '../lib/firestoreService';
+import { sanitizeGoogleCalendarUrl } from '../lib/security';
 
 interface GoogleCalendarViewProps {
   user: any | null;
@@ -93,6 +94,11 @@ export const GoogleCalendarView: React.FC<GoogleCalendarViewProps> = ({
 
     const startDateTime = `${eventDate}T${eventStartTime}:00`;
     const endDateTime = `${eventDate}T${eventEndTime}:00`;
+    if (Date.parse(endDateTime) <= Date.parse(startDateTime)) {
+      setErrorMessage('La hora de término debe ser posterior a la hora de inicio.');
+      setIsLoading(false);
+      return;
+    }
 
     const coachName = instructors.find(i => i.id === selectedInstructorId)?.name;
     const fullDescription = [
@@ -161,7 +167,7 @@ export const GoogleCalendarView: React.FC<GoogleCalendarViewProps> = ({
         <div>
           <div className="flex items-center gap-2 mb-1">
             <span className="font-body text-xs uppercase tracking-widest text-[#c3f400] font-bold">
-              Google Workspace Integration
+              Integración Google Workspace
             </span>
             <span className="px-2 py-0.5 rounded-full bg-[#35007f] text-[#c3f400] text-[10px] font-mono font-bold">
               API v3 Sincronizada
@@ -408,12 +414,12 @@ export const GoogleCalendarView: React.FC<GoogleCalendarViewProps> = ({
                     </div>
                   </div>
 
-                  {ev.htmlLink && (
+                  {sanitizeGoogleCalendarUrl(ev.htmlLink) && (
                     <div className="mt-4 pt-3 border-t border-[#42009b]/60 flex items-center justify-between">
                       <a
-                        href={ev.htmlLink}
+                        href={sanitizeGoogleCalendarUrl(ev.htmlLink) || '#'}
                         target="_blank"
-                        rel="noreferrer"
+                        rel="noopener noreferrer"
                         className="text-[11px] text-[#c3f400] hover:underline flex items-center gap-1 font-semibold"
                       >
                         <span>Abrir en Google Calendar</span>

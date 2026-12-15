@@ -6,9 +6,11 @@ import {
   Cpu, 
   X,
   Info,
-  Network
+  Network,
+  CheckCircle2
 } from 'lucide-react';
 import { TerminalDevice } from '../types';
+import { clampText, generateSecureId, isValidIpv4, maskHmacKey } from '../lib/security';
 
 interface TerminalsViewProps {
   terminals: TerminalDevice[];
@@ -32,12 +34,19 @@ export const TerminalsView: React.FC<TerminalsViewProps> = ({
   const [autoSync, setAutoSync] = useState(true);
   const [globalProtocols, setGlobalProtocols] = useState(true);
 
-  // Ping test simulation
+  // Ping test simulation & notices
   const [isPinging, setIsPinging] = useState(false);
   const [pingSuccess, setPingSuccess] = useState(false);
   const [pingLog, setPingLog] = useState('ESPERANDO RESPUESTA...');
+  const [syncNotice, setSyncNotice] = useState<string | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
 
   const simulateTestConnection = () => {
+    if (!isValidIpv4(termIp)) {
+      setFormError('Ingresa una dirección IPv4 válida (ej. 192.168.1.120).');
+      return;
+    }
+    setFormError(null);
     setIsPinging(true);
     setPingLog('ESTABLECIENDO CONEXIÓN SEGURA...');
     setPingSuccess(false);
@@ -53,22 +62,42 @@ export const TerminalsView: React.FC<TerminalsViewProps> = ({
     }, 2200);
   };
 
+  const handleForceSync = (term: TerminalDevice) => {
+    setSyncNotice(`Sincronización forzada enviada a ${term.name} (${term.ip}:${term.port}).`);
+    setTimeout(() => setSyncNotice(null), 3500);
+  };
+
   const handleRegisterTerminal = () => {
-    if (!termName.trim()) return;
+    const cleanName = clampText(termName, 100);
+    if (!cleanName) {
+      setFormError('El nombre de la terminal es obligatorio.');
+      return;
+    }
+    if (!isValidIpv4(termIp)) {
+      setFormError('Ingresa una dirección IPv4 válida (ej. 192.168.1.120).');
+      return;
+    }
+    const parsedPort = parseInt(termPort, 10);
+    if (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535) {
+      setFormError('El puerto TCP debe estar entre 1 y 65535.');
+      return;
+    }
+    setFormError(null);
+
     const newDevice: TerminalDevice = {
-      id: `term-${Date.now()}`,
-      name: termName,
+      id: generateSecureId('term-', 4),
+      name: cleanName,
       model: termModel,
       zone: termZone === 'gym_floor' ? 'Piso de Gimnasio' :
-            termZone === 'vip_area' ? 'VIP & Recovery Room' :
-            termZone === 'staff_only' ? 'Staff Backroom' : 'Acceso Principal',
-      ip: termIp,
-      port: parseInt(termPort, 10) || 4370,
+            termZone === 'vip_area' ? 'Zona VIP y Recuperación' :
+            termZone === 'staff_only' ? 'Acceso Exclusivo Staff' : 'Acceso Principal',
+      ip: termIp.trim(),
+      port: parsedPort,
       status: 'En línea',
       lastPingMs: 12,
-      hmacKey: `hmac_sha256_${Math.random().toString(36).slice(2, 12)}`,
+      hmacKey: generateSecureId('hmac_sha256_', 8),
       capacity: termModel === 'ProFace-X' ? '50,000 rostros' : '10,000 rostros',
-      activeUsers: 4289
+      activeUsers: 0
     };
     onAddTerminal(newDevice);
     setShowInitModal(false);
@@ -94,13 +123,23 @@ export const TerminalsView: React.FC<TerminalsViewProps> = ({
         </div>
 
         <button
-          onClick={() => setShowInitModal(true)}
+          onClick={() => {
+            setFormError(null);
+            setShowInitModal(true);
+          }}
           className="bg-[#c3f400] hover:bg-[#abd600] text-[#161e00] text-xs font-bold px-5 py-2.5 rounded-full shadow-[0_0_15px_rgba(195,244,0,0.25)] active:scale-95 transition-all flex items-center gap-2 self-start sm:self-auto"
         >
           <Plus className="w-4 h-4" />
           <span>Inicializar Nueva Terminal</span>
         </button>
       </div>
+
+      {syncNotice && (
+        <div className="p-4 rounded-2xl bg-[#290065] border border-[#c3f400] text-[#c3f400] text-xs flex items-center gap-2 shadow-lg animate-in fade-in">
+          <CheckCircle2 className="w-4 h-4 shrink-0" />
+          <span>{syncNotice}</span>
+        </div>
+      )}
 
       {/* Edge Status Banner */}
       <div className="bg-[#290065] border border-[#35007f]/60 rounded-3xl p-5 md:p-6 flex flex-col md:flex-row items-start md:items-center justify-between gap-4 shadow-xl">
@@ -179,7 +218,7 @@ export const TerminalsView: React.FC<TerminalsViewProps> = ({
                 <div className="flex justify-between items-center">
                   <span className="text-[#c4c9ac]">Llave HMAC:</span>
                   <span className="text-[11px] font-mono text-[#eaddff] bg-[#140039] px-2 py-0.5 rounded-full border border-[#35007f]">
-                    {term.hmacKey.slice(0, 14)}...
+                    {maskHmacKey(term.hmacKey)}
                   </span>
                 </div>
               </div>
@@ -195,7 +234,7 @@ export const TerminalsView: React.FC<TerminalsViewProps> = ({
                 <span>Test Ping</span>
               </button>
               <button
-                onClick={() => alert(`Sincronización forzada enviada a ${term.name} (${term.ip})`)}
+                onClick={() => handleForceSync(term)}
                 className="px-4 py-2.5 rounded-full bg-[#35007f] hover:bg-[#42009b] text-[#c3f400] border border-[#42009b] text-xs font-bold transition-colors"
               >
                 Sincronizar
@@ -248,7 +287,8 @@ export const TerminalsView: React.FC<TerminalsViewProps> = ({
                       </label>
                       <input
                         type="text"
-                        placeholder="e.g. Main Entrance Alpha"
+                        maxLength={100}
+                        placeholder="ej. Torno Entrada Principal"
                         value={termName}
                         onChange={(e) => setTermName(e.target.value)}
                         className="w-full bg-[#290065] border border-[#35007f] rounded-xl px-3.5 py-2.5 text-white text-xs focus:border-[#c3f400] outline-none transition-colors placeholder:text-[#c4c9ac]/50"
@@ -264,10 +304,10 @@ export const TerminalsView: React.FC<TerminalsViewProps> = ({
                         onChange={(e) => setTermZone(e.target.value)}
                         className="w-full bg-[#290065] border border-[#35007f] rounded-xl px-3.5 py-2.5 text-white text-xs focus:border-[#c3f400] outline-none transition-colors cursor-pointer"
                       >
-                        <option value="entrance" className="bg-[#140039]">Front Desk Check-in</option>
-                        <option value="gym_floor" className="bg-[#140039]">Gym Floor Main</option>
-                        <option value="vip_area" className="bg-[#140039]">VIP & Recovery Room</option>
-                        <option value="staff_only" className="bg-[#140039]">Staff Only Backroom</option>
+                        <option value="entrance" className="bg-[#140039]">Recepción / Entrada Principal</option>
+                        <option value="gym_floor" className="bg-[#140039]">Piso de Gimnasio</option>
+                        <option value="vip_area" className="bg-[#140039]">Zona VIP y Recuperación</option>
+                        <option value="staff_only" className="bg-[#140039]">Acceso Exclusivo Staff</option>
                       </select>
                     </div>
 
@@ -333,7 +373,7 @@ export const TerminalsView: React.FC<TerminalsViewProps> = ({
                       <span className={`text-[10px] font-mono font-bold ${
                         pingSuccess ? 'text-[#c3f400]' : 'text-[#c4c9ac]'
                       }`}>
-                        {pingSuccess ? 'LISTO / ONLINE' : 'OFFLINE'}
+                        {pingSuccess ? 'LISTO / EN LÍNEA' : 'SIN VERIFICAR'}
                       </span>
                     </div>
                   </div>
@@ -443,6 +483,11 @@ export const TerminalsView: React.FC<TerminalsViewProps> = ({
 
                 {/* Final Action Buttons */}
                 <div className="flex flex-col gap-2.5">
+                  {formError && (
+                    <p className="text-xs text-[#ffb4ab] bg-[#690005]/40 border border-[#ffb4ab]/30 rounded-xl px-3 py-2">
+                      {formError}
+                    </p>
+                  )}
                   <button
                     onClick={handleRegisterTerminal}
                     className="w-full bg-[#c3f400] hover:bg-[#abd600] text-[#161e00] py-3.5 rounded-full font-bold text-xs shadow-[0_0_15px_rgba(195,244,0,0.25)] transition-all active:scale-95"

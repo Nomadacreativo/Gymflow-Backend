@@ -16,10 +16,8 @@ import {
   CreditCard,
   Sparkles,
   Activity,
-  Plus,
-  BarChart3
+  Plus
 } from 'lucide-react';
-import { MRRDashboard } from './MRRDashboard';
 import { SystemAlert, NavigationTab, Member, PlanItem, TerminalDevice } from '../types';
 
 interface DashboardViewProps {
@@ -45,38 +43,58 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   plans = [],
   terminals = [],
 }) => {
-  // Toggle: Datos Demo vs Estado Cero
-  const [dataMode, setDataMode] = useState<'demo' | 'zero'>('demo');
-  const [chartViewMode, setChartViewMode] = useState<'flujo' | 'mrr6m'>('flujo');
   const [chartPeriod, setChartPeriod] = useState<'Mensual' | 'Trimestral'>('Mensual');
   const [edgeRestarting, setEdgeRestarting] = useState(false);
-  const [edgeStatus, setEdgeStatus] = useState<'offline' | 'online'>('online');
 
-  // Cálculo de métricas según el modo seleccionado
-  const isDemo = dataMode === 'demo';
+  // Cálculo de métricas reales a partir de socios, planes y terminales registrados
+  const activeMembersList = members.filter((m) => m.status === 'Activo');
+  const displayActiveMembers = activeMembersList.length;
+  const displaySuspendedMembers = members.filter((m) => m.status === 'Suspendido').length;
 
-  // KPIs congruentes y unificados
-  // Datos Demo: MRR: $242,500 MXN, 485 Socios Activos, Aforo: 143 / 220 (65%)
-  // Estado Cero: MRR: $0 MXN, Socios: 0, Aforo: 0 / 220 (0%)
-  const displayMRR = isDemo ? 242500 : 0;
-  const mrrTrend = isDemo ? '+12.5%' : '0%';
-  const displayActiveMembers = isDemo ? 485 : 0;
-  const displaySuspendedMembers = isDemo ? 10 : 0;
-  const displayChurnRate = isDemo ? '2.1' : '0.0';
-  const displayOccupancyCount = isDemo ? 143 : 0;
+  const normalizeMonthlyPrice = (planName: string): number => {
+    const matched = plans.find((p) => p.name.toLowerCase() === planName.toLowerCase());
+    if (!matched) return 0;
+    const periodLower = matched.period.toLowerCase();
+    if (periodLower.includes('año') || periodLower.includes('anual')) {
+      return Math.round(matched.price / 12);
+    }
+    if (periodLower.includes('trimestr')) {
+      return Math.round(matched.price / 3);
+    }
+    if (periodLower.includes('bimestr')) {
+      return Math.round(matched.price / 2);
+    }
+    if (periodLower.includes('semestr')) {
+      return Math.round(matched.price / 6);
+    }
+    return matched.price;
+  };
+
+  const displayMRR = activeMembersList.reduce((sum, m) => sum + normalizeMonthlyPrice(m.plan), 0);
+  const hasRevenueData = displayMRR > 0;
+  const periodMultiplier = chartPeriod === 'Trimestral' ? 3 : 1;
+  const periodRevenue = displayMRR * periodMultiplier;
+  const estimatedExpenses = Math.round(periodRevenue * 0.4);
+  const mrrTrend = hasRevenueData ? 'Activo' : '0%';
+  const displayChurnRate =
+    members.length > 0 ? ((displaySuspendedMembers / members.length) * 100).toFixed(1) : '0.0';
+  const displayOccupancyCount = Math.min(
+    MAX_GYM_CAPACITY,
+    activeMembersList.filter((m) => (m.lastAccess || '').toLowerCase().includes('hoy')).length
+  );
   const occupancyPercentage = Math.round((displayOccupancyCount / MAX_GYM_CAPACITY) * 100);
+  const onlineTerminalsCount = terminals.filter((t) => t.status === 'En línea').length;
 
   const handleRestartEdge = () => {
     setEdgeRestarting(true);
     setTimeout(() => {
       setEdgeRestarting(false);
-      setEdgeStatus('online');
     }, 1500);
   };
 
   return (
     <div className="flex flex-col w-full gap-7 animate-in fade-in duration-300">
-      {/* Top Bar: Título del Dashboard & Switch "Datos Demo / Estado Cero" */}
+      {/* Top Bar: Título del Dashboard */}
       <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 bg-[#180736] p-4 sm:p-5 rounded-3xl border border-[#35007f]/60 shadow-lg">
         <div>
           <div className="flex items-center gap-2.5">
@@ -90,31 +108,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </p>
         </div>
 
-        {/* Toggle de Datos Demo / Estado Cero */}
-        <div className="flex items-center gap-1.5 bg-[#240E4B] p-1.5 rounded-full border border-[#35007f] shadow-inner self-stretch sm:self-auto justify-between sm:justify-start">
-          <span className="text-[11px] font-semibold text-[#c4c9ac] px-2.5 hidden sm:inline">
-            Modo de datos:
-          </span>
-          <button
-            onClick={() => setDataMode('demo')}
-            className={`flex-1 sm:flex-initial px-4 py-1.5 rounded-full text-xs font-bold transition-all ${
-              isDemo
-                ? 'bg-[#CCFF00] text-[#0D0221] shadow-[0_0_15px_rgba(204,255,0,0.35)]'
-                : 'text-[#eaddff] hover:text-white'
-            }`}
-          >
-            Datos Demo
-          </button>
-          <button
-            onClick={() => setDataMode('zero')}
-            className={`flex-1 sm:flex-initial px-4 py-1.5 rounded-full text-xs font-bold transition-all ${
-              !isDemo
-                ? 'bg-[#CCFF00] text-[#0D0221] shadow-[0_0_15px_rgba(204,255,0,0.35)]'
-                : 'text-[#eaddff] hover:text-white'
-            }`}
-          >
-            Estado Cero
-          </button>
+        <div className="flex items-center gap-2 bg-[#240E4B] px-4 py-2 rounded-full border border-[#35007f] text-xs font-mono text-[#eaddff]">
+          <span className="w-2 h-2 rounded-full bg-[#00E676]" />
+          <span>Datos en vivo • {members.length} {members.length === 1 ? 'socio' : 'socios'}</span>
         </div>
       </div>
 
@@ -171,7 +167,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <UserPlus className="w-6 h-6 text-[#CCFF00]" />
             </div>
             <span className="inline-flex items-center gap-1 bg-[#240E4B] px-3 py-1 rounded-full font-mono text-xs font-bold text-[#CCFF00] border border-[#35007f]">
-              {isDemo ? 'Al día' : '0 altas'}
+              {displayActiveMembers > 0 ? 'Al día' : '0 altas'}
             </span>
           </div>
           <div className="relative z-10 flex flex-col gap-1">
@@ -233,78 +229,49 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 </p>
               </div>
 
-              {/* Controles de Vista y Periodicidad */}
-              {isDemo && (
-                <div className="flex items-center gap-2 flex-wrap">
-                  <div className="flex items-center gap-1 bg-[#240E4B] rounded-full p-1 border border-[#35007f]">
-                    <button
-                      onClick={() => setChartViewMode('flujo')}
-                      className={`px-3 py-1.5 rounded-full text-xs font-semibold transition-all ${
-                        chartViewMode === 'flujo'
-                          ? 'bg-[#180736] text-[#CCFF00] font-bold border border-[#35007f]'
-                          : 'text-[#c4c9ac] hover:text-white'
-                      }`}
-                    >
-                      Flujo Operativo
-                    </button>
-                    <button
-                      onClick={() => setChartViewMode('mrr6m')}
-                      className={`px-3 py-1.5 rounded-full text-xs font-semibold transition-all flex items-center gap-1 ${
-                        chartViewMode === 'mrr6m'
-                          ? 'bg-[#180736] text-[#CCFF00] font-bold border border-[#35007f]'
-                          : 'text-[#c4c9ac] hover:text-white'
-                      }`}
-                    >
-                      <BarChart3 className="w-3.5 h-3.5" />
-                      <span>Evolución MRR (Recharts)</span>
-                    </button>
-                  </div>
-
-                  {chartViewMode === 'flujo' && (
-                    <div className="flex items-center gap-2 bg-[#240E4B] rounded-full p-1 self-start sm:self-auto border border-[#35007f]">
-                      <button 
-                        onClick={() => setChartPeriod('Mensual')}
-                        className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all ${
-                          chartPeriod === 'Mensual' 
-                            ? 'bg-[#180736] text-white shadow-sm font-bold border border-[#35007f]' 
-                            : 'text-[#c4c9ac] hover:text-white'
-                        }`}
-                      >
-                        Mensual
-                      </button>
-                      <button 
-                        onClick={() => setChartPeriod('Trimestral')}
-                        className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all ${
-                          chartPeriod === 'Trimestral' 
-                            ? 'bg-[#180736] text-white shadow-sm font-bold border border-[#35007f]' 
-                            : 'text-[#c4c9ac] hover:text-white'
-                        }`}
-                      >
-                        Trimestral
-                      </button>
-                    </div>
-                  )}
+              {/* Controles de Periodicidad */}
+              {hasRevenueData && (
+                <div className="flex items-center gap-2 bg-[#240E4B] rounded-full p-1 self-start sm:self-auto border border-[#35007f]">
+                  <button 
+                    onClick={() => setChartPeriod('Mensual')}
+                    className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all ${
+                      chartPeriod === 'Mensual' 
+                        ? 'bg-[#180736] text-white shadow-sm font-bold border border-[#35007f]' 
+                        : 'text-[#c4c9ac] hover:text-white'
+                    }`}
+                  >
+                    Mensual
+                  </button>
+                  <button 
+                    onClick={() => setChartPeriod('Trimestral')}
+                    className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all ${
+                      chartPeriod === 'Trimestral' 
+                        ? 'bg-[#180736] text-white shadow-sm font-bold border border-[#35007f]' 
+                        : 'text-[#c4c9ac] hover:text-white'
+                    }`}
+                  >
+                    Trimestral
+                  </button>
                 </div>
               )}
             </div>
 
-            {/* Renderizado condicional: Curva poblada si está en Demo vs Empty State limpio si está en Estado Cero */}
-            {isDemo ? (
-              chartViewMode === 'mrr6m' ? (
-                <div className="pt-2">
-                  <MRRDashboard />
-                </div>
-              ) : (
-                <div className="flex-1 flex flex-col justify-between pt-2">
+            {/* Renderizado condicional: Curva con datos reales vs Empty State limpio */}
+            {hasRevenueData ? (
+              <div className="flex-1 flex flex-col justify-between pt-2">
                 {/* Leyenda Financiera */}
-                <div className="flex items-center gap-6 mb-4 text-xs font-mono">
+                <div className="flex items-center gap-6 mb-4 text-xs font-mono flex-wrap">
                   <div className="flex items-center gap-2">
                     <span className="w-3 h-3 rounded-full bg-[#CCFF00] shadow-[0_0_8px_#CCFF00]" />
-                    <span className="text-white">Ingresos: <strong className="text-[#CCFF00]">$242,500 MXN</strong></span>
+                    <span className="text-white">
+                      Ingresos ({chartPeriod}): <strong className="text-[#CCFF00]">${periodRevenue.toLocaleString('es-MX')} MXN</strong>
+                    </span>
                   </div>
                   <div className="flex items-center gap-2">
                     <span className="w-3 h-3 rounded-full bg-[#FFB4AB] opacity-80" />
-                    <span className="text-[#c4c9ac]">Gastos: <strong className="text-[#FFB4AB]">$98,200 MXN</strong></span>
+                    <span className="text-[#c4c9ac]">
+                      Gastos est.: <strong className="text-[#FFB4AB]">${estimatedExpenses.toLocaleString('es-MX')} MXN</strong>
+                    </span>
                   </div>
                 </div>
 
@@ -351,9 +318,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   </div>
                 </div>
               </div>
-              )
             ) : (
-              /* Empty State Limpio para "Estado Cero" */
+              /* Empty State limpio sin ingresos registrados */
               <div className="flex-1 flex flex-col items-center justify-center text-center p-8 rounded-3xl bg-[#240E4B]/40 border border-[#35007f]/50 my-auto">
                 <div className="w-16 h-16 rounded-3xl bg-[#240E4B] flex items-center justify-center mb-4 border border-[#35007f] shadow-inner">
                   <Activity className="w-8 h-8 text-[#c4c9ac]" />
@@ -362,7 +328,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   Sin Ingresos Registrados en Este Ciclo
                 </h4>
                 <p className="font-body text-xs sm:text-sm text-[#c4c9ac] max-w-md mb-6 leading-relaxed">
-                  El sistema se encuentra en Estado Cero inicial. Registra el primer pago de cuota o da de alta un nuevo socio para habilitar la telemetría del flujo financiero.
+                  Aún no hay pagos ni membresías activas en el sistema. Registra el primer pago de cuota o da de alta un nuevo socio para visualizar la telemetría del flujo financiero.
                 </p>
                 <div className="flex flex-col sm:flex-row items-center gap-3">
                   <button
@@ -518,7 +484,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 </div>
                 <div>
                   <p className="font-bold text-white text-xs">Edge Connector LAN</p>
-                  <p className="text-[10px] text-[#c4c9ac]">6 terminales biométricas sincronizadas</p>
+                  <p className="text-[10px] text-[#c4c9ac]">
+                    {onlineTerminalsCount} de {terminals.length} terminales biométricas sincronizadas
+                  </p>
                 </div>
               </div>
               <ArrowUpRight className="w-4 h-4 text-[#00E5FF] group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-transform" />

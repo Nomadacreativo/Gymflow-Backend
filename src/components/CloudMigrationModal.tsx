@@ -16,10 +16,7 @@ import {
   Sparkles
 } from 'lucide-react';
 import { User } from 'firebase/auth';
-import { 
-  initializeDefaultCatalogsInFirestore, 
-  loadDemoSampleDataToFirestore 
-} from '../lib/firestoreService';
+import { initializeDefaultCatalogsInFirestore } from '../lib/firestoreService';
 
 interface CloudMigrationModalProps {
   isOpen: boolean;
@@ -60,28 +57,6 @@ export const CloudMigrationModal: React.FC<CloudMigrationModalProps> = ({
     } catch (err: any) {
       console.error('Initialization error:', err);
       setErrorMessage(err.message || 'Error inicializando catálogos en PostgreSQL');
-    } finally {
-      setIsProcessing(false);
-    }
-  };
-
-  const handleLoadDemoData = async () => {
-    if (!user) {
-      onLogin();
-      return;
-    }
-
-    setIsProcessing(true);
-    setErrorMessage(null);
-    setActionMessage(null);
-
-    try {
-      const res = await loadDemoSampleDataToFirestore();
-      setActionMessage(`¡Se cargaron ${res.membersCount} socios y ${res.instructorsCount} coaches de prueba en PostgreSQL para evaluación!`);
-      onMigrationComplete();
-    } catch (err: any) {
-      console.error('Demo data error:', err);
-      setErrorMessage(err.message || 'Error cargando datos demo en PostgreSQL');
     } finally {
       setIsProcessing(false);
     }
@@ -184,19 +159,12 @@ export const CloudMigrationModal: React.FC<CloudMigrationModalProps> = ({
             Configuración para Producción
           </p>
           <p className="text-[#c4c9ac] leading-relaxed">
-            Por defecto, el padrón de socios inicia limpio para que puedas realizar tus registros reales. Puedes inicializar los planes y terminales base en PostgreSQL, o cargar datos demo de muestra para pruebas.
+            Por defecto, el padrón de socios inicia limpio para tus registros reales. Inicializa los planes y terminales base en PostgreSQL para comenzar a operar.
           </p>
         </div>
 
         {/* Modal Buttons */}
         <div className="mt-6 flex flex-col sm:flex-row items-center justify-end gap-3">
-          <button
-            onClick={handleLoadDemoData}
-            disabled={isProcessing || !user}
-            className="w-full sm:w-auto px-4 py-2.5 rounded-full bg-[#140039] hover:bg-[#35007f] text-[#eaddff] font-medium text-xs border border-[#35007f] disabled:opacity-40 transition-all"
-          >
-            Cargar Datos Demo (Pruebas)
-          </button>
           <button
             onClick={handleInitializeDefaults}
             disabled={isProcessing || !user}

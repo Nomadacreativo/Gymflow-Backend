@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { 
   RotateCw, 
   Search, 
@@ -17,17 +17,22 @@ import {
   Fingerprint
 } from 'lucide-react';
 import { AccessEvent } from '../types';
+import { downloadSafeCsv, generateSecureId } from '../lib/security';
 
 interface AccessAuditViewProps {
   events: AccessEvent[];
   onAddSimulatedEvent: (event: AccessEvent) => void;
   searchQuery?: string;
+  terminalsCount?: number;
+  onlineTerminalsCount?: number;
 }
 
 export const AccessAuditView: React.FC<AccessAuditViewProps> = ({
   events,
   onAddSimulatedEvent,
   searchQuery = '',
+  terminalsCount = 6,
+  onlineTerminalsCount = 6,
 }) => {
   const [localSearch, setLocalSearch] = useState(searchQuery);
   const [terminalFilter, setTerminalFilter] = useState('Todas');
@@ -36,12 +41,17 @@ export const AccessAuditView: React.FC<AccessAuditViewProps> = ({
   const [currentPage, setCurrentPage] = useState(1);
   const pageSize = 15;
 
+  useEffect(() => {
+    setLocalSearch(searchQuery);
+    setCurrentPage(1);
+  }, [searchQuery]);
+
   const triggerSimulatedAccess = (isSuccess = true) => {
     const now = new Date();
     const timeStr = now.toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 
     const newEv: AccessEvent = {
-      id: `ev-${Date.now()}`,
+      id: generateSecureId('ev-', 4),
       time: timeStr,
       memberName: isSuccess ? 'Socio Verificado (Prueba)' : 'Rostro Desconocido / Denegado',
       memberId: isSuccess ? 'ID: GYM-01' : 'ID: SIN-REGISTRO',
@@ -62,7 +72,7 @@ export const AccessAuditView: React.FC<AccessAuditViewProps> = ({
   };
 
   const filteredLogs = events.filter((ev) => {
-    const q = (localSearch || searchQuery).toLowerCase().trim();
+    const q = localSearch.toLowerCase().trim();
     const matchesQuery = !q || 
       ev.memberName.toLowerCase().includes(q) || 
       ev.memberId.toLowerCase().includes(q) || 
@@ -75,7 +85,8 @@ export const AccessAuditView: React.FC<AccessAuditViewProps> = ({
   });
 
   const totalPages = Math.max(1, Math.ceil(filteredLogs.length / pageSize));
-  const paginatedLogs = filteredLogs.slice((currentPage - 1) * pageSize, currentPage * pageSize);
+  const safePage = Math.min(currentPage, totalPages);
+  const paginatedLogs = filteredLogs.slice((safePage - 1) * pageSize, safePage * pageSize);
 
   // Dynamic Metrics
   const totalApproved = events.filter(e => e.status === 'APROBADO').length;
@@ -83,17 +94,11 @@ export const AccessAuditView: React.FC<AccessAuditViewProps> = ({
   const approvalRate = events.length > 0 ? Math.round((totalApproved / events.length) * 100) : 100;
 
   const handleExport = () => {
-    const csvContent = "data:text/csv;charset=utf-8," 
-      + "Hora,Socio,ID,Terminal,Estado,Detalle\n"
-      + filteredLogs.map(e => `"${e.time}","${e.memberName}","${e.memberId}","${e.terminal}","${e.status}","${e.detail}"`).join("\n");
-    
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement("a");
-    link.setAttribute("href", encodedUri);
-    link.setAttribute("download", `gymflow_accesos_${new Date().toISOString().split('T')[0]}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+    downloadSafeCsv(
+      `gymflow_accesos_${new Date().toISOString().split('T')[0]}.csv`,
+      ['Hora', 'Socio', 'ID', 'Terminal', 'Estado', 'Detalle'],
+      filteredLogs.map(e => [e.time, e.memberName, e.memberId, e.terminal, e.status, e.detail])
+    );
   };
 
   return (
@@ -192,15 +197,19 @@ export const AccessAuditView: React.FC<AccessAuditViewProps> = ({
             </div>
           </div>
           <div className="flex items-baseline gap-1 mt-1">
-            <span className="font-headline text-3xl text-white">6</span>
-            <span className="text-base font-bold text-[#c4c9ac]">/6</span>
+            <span className="font-headline text-3xl text-white">{onlineTerminalsCount}</span>
+            <span className="text-base font-bold text-[#c4c9ac]">/{terminalsCount}</span>
           </div>
           <div className="flex gap-1.5 mt-3">
-            {Array.from({ length: 6 }).map((_, i) => (
+            {Array.from({ length: Math.min(terminalsCount, 8) }).map((_, i) => (
               <div 
                 key={i} 
-                className="w-2.5 h-2.5 rounded-full bg-[#c3f400] shadow-[0_0_6px_#c3f400]" 
-                title={`Terminal ${i + 1} en línea`}
+                className={`w-2.5 h-2.5 rounded-full ${
+                  i < onlineTerminalsCount
+                    ? 'bg-[#c3f400] shadow-[0_0_6px_#c3f400]'
+                    : 'bg-[#ffb4ab]/60'
+                }`}
+                title={`Terminal ${i + 1} ${i < onlineTerminalsCount ? 'en línea' : 'fuera de línea'}`}
               />
             ))}
           </div>

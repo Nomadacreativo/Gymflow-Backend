@@ -1,115 +1,198 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    
+
     // Global Default Deny
     match /{document=**} {
       allow read, write: if false;
     }
 
-    // Helper functions
+    // Authentication & RBAC Helpers
     function isSignedIn() {
       return request.auth != null;
     }
 
     function isAdmin() {
       return isSignedIn() && (
-        request.auth.token.email == 'inoxone.art@gmail.com' ||
+        (
+          request.auth.token.email == 'inoxone.art@gmail.com' &&
+          request.auth.token.email_verified == true
+        ) ||
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
     }
-    
+
     function incoming() {
       return request.resource.data;
     }
 
-    function existing() {
-      return resource.data;
-    }
-
     function isValidId(id) {
-      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-#]+$');
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
-    // Member Validation
+    function isOptionalString(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isRequiredString(data, field, maxLen) {
+      return (field in data) && data[field] is string && data[field].size() > 0 && data[field].size() <= maxLen;
+    }
+
+    // Member Validation (synced with firebase-blueprint.json)
     function isValidMember(data) {
-      return (!('name' in data) || (data.name is string && data.name.size() <= 100))
-        && (!('email' in data) || (data.email is string && data.email.size() <= 100))
-        && (!('plan' in data) || (data.plan is string && data.plan.size() <= 50))
-        && (!('status' in data) || (data.status is string && data.status.size() <= 30));
+      return data.keys().hasOnly([
+          'id', 'name', 'email', 'avatar', 'plan', 'renewalDate',
+          'bioStatus', 'lastAccess', 'location', 'status', 'phone'
+        ])
+        && isOptionalString(data, 'id', 50)
+        && isRequiredString(data, 'name', 100)
+        && isRequiredString(data, 'email', 100)
+        && isOptionalString(data, 'avatar', 1000)
+        && isRequiredString(data, 'plan', 50)
+        && isOptionalString(data, 'renewalDate', 50)
+        && (!('bioStatus' in data) || data.bioStatus in ['Registrada', 'Pendiente'])
+        && isOptionalString(data, 'lastAccess', 50)
+        && isOptionalString(data, 'location', 100)
+        && (data.status in ['Activo', 'Suspendido', 'Pendiente'])
+        && isOptionalString(data, 'phone', 20);
     }
 
     // Access Event Validation
     function isValidAccessEvent(data) {
-      return (!('memberName' in data) || (data.memberName is string && data.memberName.size() <= 100))
-        && (!('terminal' in data) || (data.terminal is string && data.terminal.size() <= 100))
-        && (!('status' in data) || (data.status is string && data.status.size() <= 30));
+      return data.keys().hasOnly([
+          'id', 'time', 'memberName', 'memberId', 'avatar',
+          'terminal', 'status', 'detail', 'isNew'
+        ])
+        && isOptionalString(data, 'id', 64)
+        && isRequiredString(data, 'time', 20)
+        && isRequiredString(data, 'memberName', 100)
+        && isRequiredString(data, 'memberId', 50)
+        && isOptionalString(data, 'avatar', 1000)
+        && isRequiredString(data, 'terminal', 100)
+        && (data.status in ['APROBADO', 'RECHAZADO', 'VERIFICANDO'])
+        && isRequiredString(data, 'detail', 200)
+        && (!('isNew' in data) || data.isNew is bool);
     }
 
     // Plan Validation
     function isValidPlan(data) {
-      return (!('name' in data) || (data.name is string && data.name.size() <= 100))
-        && (!('price' in data) || data.price is number)
-        && (!('period' in data) || (data.period is string && data.period.size() <= 50));
+      return data.keys().hasOnly([
+          'id', 'name', 'tag', 'isPopular', 'price', 'period',
+          'intervalDescription', 'discountNote', 'benefits',
+          'excludedBenefits', 'activeMembers'
+        ])
+        && isOptionalString(data, 'id', 64)
+        && isRequiredString(data, 'name', 100)
+        && isOptionalString(data, 'tag', 50)
+        && (!('isPopular' in data) || data.isPopular is bool)
+        && ('price' in data && data.price is number && data.price >= 0 && data.price <= 1000000)
+        && isRequiredString(data, 'period', 50)
+        && isOptionalString(data, 'intervalDescription', 100)
+        && isOptionalString(data, 'discountNote', 100)
+        && (!('benefits' in data) || (data.benefits is list && data.benefits.size() <= 30))
+        && (!('excludedBenefits' in data) || (data.excludedBenefits is list && data.excludedBenefits.size() <= 30))
+        && (!('activeMembers' in data) || (data.activeMembers is number && data.activeMembers >= 0));
     }
 
     // Terminal Validation
     function isValidTerminal(data) {
-      return (!('name' in data) || (data.name is string && data.name.size() <= 100))
-        && (!('model' in data) || (data.model is string && data.model.size() <= 50))
-        && (!('zone' in data) || (data.zone is string && data.zone.size() <= 100));
+      return data.keys().hasOnly([
+          'id', 'name', 'model', 'zone', 'ip', 'port',
+          'status', 'lastPingMs', 'hmacKey', 'capacity', 'activeUsers'
+        ])
+        && isOptionalString(data, 'id', 64)
+        && isRequiredString(data, 'name', 100)
+        && isRequiredString(data, 'model', 50)
+        && isRequiredString(data, 'zone', 100)
+        && isOptionalString(data, 'ip', 50)
+        && (!('port' in data) || (data.port is number && data.port >= 1 && data.port <= 65535))
+        && (data.status in ['En línea', 'Fuera de línea', 'Sincronizando'])
+        && (!('lastPingMs' in data) || (data.lastPingMs is number && data.lastPingMs >= 0 && data.lastPingMs <= 60000))
+        && isOptionalString(data, 'hmacKey', 100)
+        && isOptionalString(data, 'capacity', 50)
+        && (!('activeUsers' in data) || (data.activeUsers is number && data.activeUsers >= 0));
     }
 
     // Instructor Validation
     function isValidInstructor(data) {
-      return (!('name' in data) || (data.name is string && data.name.size() <= 100))
-        && (!('specialty' in data) || (data.specialty is string && data.specialty.size() <= 100));
+      return data.keys().hasOnly([
+          'id', 'name', 'specialty', 'rating', 'activeClasses',
+          'attendanceRate', 'bioEnrolled', 'terminalsCount',
+          'schedule', 'email', 'phone', 'avatar'
+        ])
+        && isOptionalString(data, 'id', 64)
+        && isRequiredString(data, 'name', 100)
+        && isRequiredString(data, 'specialty', 100)
+        && (!('rating' in data) || (data.rating is number && data.rating >= 0 && data.rating <= 5))
+        && (!('activeClasses' in data) || (data.activeClasses is number && data.activeClasses >= 0 && data.activeClasses <= 200))
+        && isOptionalString(data, 'attendanceRate', 20)
+        && (!('bioEnrolled' in data) || data.bioEnrolled is bool)
+        && (!('terminalsCount' in data) || (data.terminalsCount is number && data.terminalsCount >= 0 && data.terminalsCount <= 500))
+        && (!('schedule' in data) || (data.schedule is list && data.schedule.size() <= 30))
+        && isRequiredString(data, 'email', 100)
+        && isOptionalString(data, 'phone', 20)
+        && isOptionalString(data, 'avatar', 1000);
     }
 
     // System Alert Validation
     function isValidAlert(data) {
-      return (!('title' in data) || (data.title is string && data.title.size() <= 150))
-        && (!('description' in data) || (data.description is string && data.description.size() <= 1000));
+      return data.keys().hasOnly([
+          'id', 'type', 'title', 'description',
+          'actionText', 'severity', 'timestamp'
+        ])
+        && isOptionalString(data, 'id', 64)
+        && (data.type in ['payment', 'edge', 'inventory'])
+        && isRequiredString(data, 'title', 100)
+        && isRequiredString(data, 'description', 500)
+        && isOptionalString(data, 'actionText', 50)
+        && (data.severity in ['error', 'warning', 'info'])
+        && isRequiredString(data, 'timestamp', 50);
+    }
+
+    // Admin roster (read-only self check; writes only via server/console)
+    match /admins/{adminId} {
+      allow read: if isSignedIn() && request.auth.uid == adminId;
+      allow write: if false;
     }
 
     match /test/{testId} {
-      allow read: if isSignedIn();
+      allow read: if isAdmin();
     }
 
     match /members/{memberId} {
-      allow read: if isSignedIn();
-      allow create, update: if (isSignedIn() && isValidId(memberId) && isValidMember(incoming())) || isAdmin();
-      allow delete: if (isSignedIn() && isValidId(memberId)) || isAdmin();
+      allow read: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(memberId) && isValidMember(incoming());
+      allow delete: if isAdmin() && isValidId(memberId);
     }
 
     match /accessEvents/{eventId} {
-      allow read: if isSignedIn();
-      allow create, update: if (isSignedIn() && isValidId(eventId) && isValidAccessEvent(incoming())) || isAdmin();
-      allow delete: if (isSignedIn() && isValidId(eventId)) || isAdmin();
+      allow read: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(eventId) && isValidAccessEvent(incoming());
+      allow delete: if isAdmin() && isValidId(eventId);
     }
 
     match /plans/{planId} {
-      allow read: if isSignedIn();
-      allow create, update: if (isSignedIn() && isValidId(planId) && isValidPlan(incoming())) || isAdmin();
-      allow delete: if (isSignedIn() && isValidId(planId)) || isAdmin();
+      allow read: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(planId) && isValidPlan(incoming());
+      allow delete: if isAdmin() && isValidId(planId);
     }
 
     match /terminals/{terminalId} {
-      allow read: if isSignedIn();
-      allow create, update: if (isSignedIn() && isValidId(terminalId) && isValidTerminal(incoming())) || isAdmin();
-      allow delete: if (isSignedIn() && isValidId(terminalId)) || isAdmin();
+      allow read: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(terminalId) && isValidTerminal(incoming());
+      allow delete: if isAdmin() && isValidId(terminalId);
     }
 
     match /instructors/{instructorId} {
-      allow read: if isSignedIn();
-      allow create, update: if (isSignedIn() && isValidId(instructorId) && isValidInstructor(incoming())) || isAdmin();
-      allow delete: if (isSignedIn() && isValidId(instructorId)) || isAdmin();
+      allow read: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(instructorId) && isValidInstructor(incoming());
+      allow delete: if isAdmin() && isValidId(instructorId);
     }
 
     match /alerts/{alertId} {
-      allow read: if isSignedIn();
-      allow create, update: if (isSignedIn() && isValidId(alertId) && isValidAlert(incoming())) || isAdmin();
-      allow delete: if (isSignedIn() && isValidId(alertId)) || isAdmin();
+      allow read: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(alertId) && isValidAlert(incoming());
+      allow delete: if isAdmin() && isValidId(alertId);
     }
   }
 }

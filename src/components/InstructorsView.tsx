@@ -13,6 +13,7 @@ import {
   UserCheck
 } from 'lucide-react';
 import { Instructor } from '../types';
+import { clampText, generateSecureId, isValidEmail, sanitizeHttpsUrl } from '../lib/security';
 
 interface InstructorsViewProps {
   instructors: Instructor[];
@@ -36,23 +37,27 @@ export const InstructorsView: React.FC<InstructorsViewProps> = ({
   const [phone, setPhone] = useState('+52 55 8920 1192');
 
   const handleSave = () => {
-    if (!name.trim()) return;
+    const cleanName = clampText(name, 100);
+    if (!cleanName) return;
+    const cleanEmail = clampText(email, 100);
+    const slug = cleanName.toLowerCase().replace(/[^a-z0-9]+/g, '.').replace(/^\.+|\.+$/g, '') || 'coach';
     const newInst: Instructor = {
-      id: `inst-${Date.now()}`,
-      name,
-      specialty,
+      id: generateSecureId('inst-', 4),
+      name: cleanName,
+      specialty: clampText(specialty || 'Entrenamiento General', 100),
       rating: 5.0,
       activeClasses: 6,
       attendanceRate: '100%',
       bioEnrolled: true,
       terminalsCount: 6,
       schedule: ['Lun-Vie 07:00 - 12:00'],
-      email: email || `${name.toLowerCase().replace(/\s+/g, '.')}@gymflow.com`,
-      phone
+      email: cleanEmail && isValidEmail(cleanEmail) ? cleanEmail : `${slug}@gymflow.com`,
+      phone: clampText(phone, 20)
     };
     onAddInstructor(newInst);
     setShowModal(false);
     setName('');
+    setEmail('');
     setActionNotice(`Coach ${newInst.name} registrado con biometría activada en tornos.`);
     setTimeout(() => setActionNotice(null), 4000);
   };
@@ -198,15 +203,16 @@ export const InstructorsView: React.FC<InstructorsViewProps> = ({
                 {/* Profile Top */}
                 <div className="flex items-start justify-between gap-4 mb-4">
                   <div className="flex items-center gap-3.5">
-                    {inst.avatar ? (
+                    {sanitizeHttpsUrl(inst.avatar) ? (
                       <img
-                        src={inst.avatar}
+                        src={sanitizeHttpsUrl(inst.avatar) || ''}
                         alt={inst.name}
+                        referrerPolicy="no-referrer"
                         className="w-12 h-12 rounded-2xl object-cover border border-[#35007f] shadow-md shrink-0"
                       />
                     ) : (
                       <div className="w-12 h-12 rounded-2xl bg-[#35007f] text-[#c3f400] flex items-center justify-center font-bold text-base border border-[#42009b] shrink-0">
-                        {inst.name.split(' ').map(n => n[0]).join('')}
+                        {inst.name.trim().split(/\s+/).filter(Boolean).slice(0, 2).map(n => n[0]).join('').toUpperCase() || 'C'}
                       </div>
                     )}
                     <div>

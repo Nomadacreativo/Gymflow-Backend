@@ -1,11 +1,16 @@
-import { createClient as createSupabaseClient } from '@supabase/supabase-js'
-import { createClient as createBrowserClient, supabase as browserSupabase } from './supabase/client'
+import { createClient as createSupabaseClient, type SupabaseClient } from '@supabase/supabase-js'
+import { createClient as createBrowserClient, supabase as browserSupabase, isSupabaseConfigured } from './supabase/client'
 
-export const supabaseUrl = import.meta.env.VITE_SUPABASE_URL || 'https://igcmvzwwowdrvbujjvmk.supabase.co'
-export const supabasePublishableKey = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY || 'sb_publishable_GxavaevJYilJMev9n_kS-w_Q1zP01ps'
+export const supabaseUrl = import.meta.env.VITE_SUPABASE_URL?.trim() || ''
+export const supabasePublishableKey = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY?.trim() || ''
 
-// Standard JS Client
-export const supabase = browserSupabase || createSupabaseClient(supabaseUrl, supabasePublishableKey)
-export { createBrowserClient }
+// Standard JS Client (only initialized when environment variables are explicitly configured)
+export const supabase: SupabaseClient | null =
+  browserSupabase ||
+  (supabaseUrl && supabasePublishableKey
+    ? createSupabaseClient(supabaseUrl, supabasePublishableKey)
+    : null)
+
+export { createBrowserClient, isSupabaseConfigured }
 
 export default supabase

@@ -6,20 +6,24 @@ import {
   Edit, 
   Plus, 
   TrendingUp, 
-  Star
+  Star,
+  Lock
 } from 'lucide-react';
 import { PlanItem } from '../types';
+import { clampText, generateSecureId } from '../lib/security';
 
 interface SubscriptionsViewProps {
   plans: PlanItem[];
   onUpdatePlan: (updatedPlan: PlanItem) => void;
   onAddNewPlan: (newPlan: PlanItem) => void;
+  readOnly?: boolean;
 }
 
 export const SubscriptionsView: React.FC<SubscriptionsViewProps> = ({
   plans,
   onUpdatePlan,
   onAddNewPlan,
+  readOnly = false,
 }) => {
   const [editingPlan, setEditingPlan] = useState<PlanItem | null>(null);
   const [showNewPlanModal, setShowNewPlanModal] = useState(false);
@@ -32,15 +36,17 @@ export const SubscriptionsView: React.FC<SubscriptionsViewProps> = ({
   const [newBenefits, setNewBenefits] = useState('Acceso 24/7,Sauna y Vestidores,1 Clase de Prueba');
 
   const handleSaveNewPlan = () => {
-    if (!newName.trim()) return;
+    const cleanName = clampText(newName, 100);
+    if (!cleanName) return;
+    const parsedPrice = Math.max(0, Math.min(1000000, parseFloat(newPrice) || 0));
     const plan: PlanItem = {
-      id: `plan-${Date.now()}`,
-      name: newName,
-      tag: newTag,
-      price: parseFloat(newPrice) || 999,
-      period: newPeriod,
+      id: generateSecureId('plan-', 4),
+      name: cleanName,
+      tag: clampText(newTag || 'ESPECIAL', 50),
+      price: parsedPrice,
+      period: clampText(newPeriod || '/mes', 50),
       intervalDescription: 'Facturación periódica configurada',
-      benefits: newBenefits.split(',').map(s => s.trim()).filter(Boolean),
+      benefits: newBenefits.split(',').map(s => clampText(s, 200)).filter(Boolean).slice(0, 30),
       excludedBenefits: ['Entrenador personal dedicado'],
       activeMembers: 0
     };
@@ -51,7 +57,12 @@ export const SubscriptionsView: React.FC<SubscriptionsViewProps> = ({
 
   const handleSaveEdit = () => {
     if (editingPlan) {
-      onUpdatePlan(editingPlan);
+      const sanitizedPlan: PlanItem = {
+        ...editingPlan,
+        price: Math.max(0, Math.min(1000000, Number(editingPlan.price) || 0)),
+        tag: clampText(editingPlan.tag || '', 50),
+      };
+      onUpdatePlan(sanitizedPlan);
       setEditingPlan(null);
     }
   };
@@ -65,25 +76,34 @@ export const SubscriptionsView: React.FC<SubscriptionsViewProps> = ({
             Estrategia Comercial y Membresías
           </span>
           <h1 className="font-headline text-2xl md:text-3xl text-white tracking-tight">
-            Gestión de Suscripciones & Planes
+            {readOnly ? 'Membresías y Suscripciones Activas' : 'Gestión de Suscripciones & Planes'}
           </h1>
           <p className="font-body text-sm text-[#c4c9ac] mt-1 max-w-2xl">
-            Configura la oferta de valor del gimnasio. Administra tarifas, duraciones y beneficios para maximizar el MRR.
+            {readOnly
+              ? 'Consulta en modo lectura los planes y membresías vigentes del gimnasio.'
+              : 'Configura la oferta de valor del gimnasio. Administra tarifas, duraciones y beneficios para maximizar el MRR.'}
           </p>
         </div>
 
-        <button
-          onClick={() => setShowNewPlanModal(true)}
-          className="bg-[#c3f400] hover:bg-[#abd600] text-[#161e00] text-xs font-bold px-5 py-3 rounded-full shadow-[0_0_15px_rgba(195,244,0,0.25)] active:scale-95 transition-all flex items-center gap-2 self-start sm:self-auto"
-        >
-          <Plus className="w-4 h-4" />
-          <span>Nuevo Plan</span>
-        </button>
+        {readOnly ? (
+          <div className="inline-flex items-center gap-2 px-4 py-2.5 rounded-full bg-[#290065] border border-[#35007f] text-xs font-semibold text-[#c4c9ac] self-start sm:self-auto">
+            <Lock className="w-3.5 h-3.5 text-[#00E5FF]" />
+            <span>Vista de Solo Lectura</span>
+          </div>
+        ) : (
+          <button
+            onClick={() => setShowNewPlanModal(true)}
+            className="bg-[#c3f400] hover:bg-[#abd600] text-[#161e00] text-xs font-bold px-5 py-3 rounded-full shadow-[0_0_15px_rgba(195,244,0,0.25)] active:scale-95 transition-all flex items-center gap-2 self-start sm:self-auto"
+          >
+            <Plus className="w-4 h-4" />
+            <span>Nuevo Plan</span>
+          </button>
+        )}
       </div>
 
       <div className="grid grid-cols-12 gap-6 w-full items-start">
-        {/* Planes Catalog (8 cols on desktop) */}
-        <div className="col-span-12 xl:col-span-8 flex flex-col gap-5">
+        {/* Planes Catalog */}
+        <div className={`col-span-12 ${readOnly ? '' : 'xl:col-span-8'} flex flex-col gap-5`}>
           <div className="flex justify-between items-center bg-[#290065] px-5 py-3 rounded-2xl border border-[#35007f]/60 shadow-md">
             <h2 className="text-xs uppercase tracking-wider text-[#c4c9ac] font-bold flex items-center gap-2">
               <CreditCard className="w-4 h-4 text-[#c3f400]" />
@@ -92,7 +112,7 @@ export const SubscriptionsView: React.FC<SubscriptionsViewProps> = ({
             <span className="text-xs text-[#c4c9ac]/80 font-medium">Precios con IVA incluido</span>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+          <div className={`grid grid-cols-1 md:grid-cols-2 ${readOnly ? 'xl:grid-cols-3' : ''} gap-5`}>
             {plans.map((plan) => (
               <div
                 key={plan.id}
@@ -155,20 +175,23 @@ export const SubscriptionsView: React.FC<SubscriptionsViewProps> = ({
                     <span className="text-[10px] uppercase tracking-wider text-[#c4c9ac] font-bold">Miembros Activos</span>
                     <span className="font-headline text-lg text-white">{plan.activeMembers}</span>
                   </div>
-                  <button
-                    onClick={() => setEditingPlan(plan)}
-                    className="w-10 h-10 rounded-full bg-[#140039] text-[#c4c9ac] hover:text-[#c3f400] hover:bg-[#35007f] transition-colors flex items-center justify-center border border-[#35007f]"
-                    title="Editar tarifa y beneficios"
-                  >
-                    <Edit className="w-4 h-4" />
-                  </button>
+                  {!readOnly && (
+                    <button
+                      onClick={() => setEditingPlan(plan)}
+                      className="w-10 h-10 rounded-full bg-[#140039] text-[#c4c9ac] hover:text-[#c3f400] hover:bg-[#35007f] transition-colors flex items-center justify-center border border-[#35007f]"
+                      title="Editar tarifa y beneficios"
+                    >
+                      <Edit className="w-4 h-4" />
+                    </button>
+                  )}
                 </div>
               </div>
             ))}
           </div>
         </div>
 
-        {/* Metrics Sidebar (4 cols on desktop) */}
+        {/* Metrics Sidebar (4 cols on desktop - Super Admin only) */}
+        {!readOnly && (
         <div className="col-span-12 xl:col-span-4 flex flex-col gap-5">
           <div className="flex justify-between items-center bg-[#290065] px-5 py-3 rounded-2xl border border-[#35007f]/60 shadow-md">
             <h2 className="text-xs uppercase tracking-wider text-[#c4c9ac] font-bold flex items-center gap-2">
@@ -256,10 +279,11 @@ export const SubscriptionsView: React.FC<SubscriptionsViewProps> = ({
             </div>
           </div>
         </div>
+        )}
       </div>
 
       {/* Edit Plan Modal */}
-      {editingPlan && (
+      {!readOnly && editingPlan && (
         <div className="fixed inset-0 z-50 bg-[#140039]/80 backdrop-blur-md flex items-center justify-center p-4">
           <div className="bg-[#290065] border border-[#35007f] rounded-3xl p-6 md:p-8 max-w-lg w-full shadow-2xl animate-in zoom-in-95 duration-200">
             <h3 className="font-headline text-xl text-white mb-1">Editar {editingPlan.name}</h3>
@@ -270,8 +294,10 @@ export const SubscriptionsView: React.FC<SubscriptionsViewProps> = ({
                 <label className="text-[#eaddff] font-semibold block mb-1">Precio (MXN)</label>
                 <input
                   type="number"
+                  min="0"
+                  max="1000000"
                   value={editingPlan.price}
-                  onChange={(e) => setEditingPlan({ ...editingPlan, price: parseFloat(e.target.value) || 0 })}
+                  onChange={(e) => setEditingPlan({ ...editingPlan, price: Math.max(0, parseFloat(e.target.value) || 0) })}
                   className="w-full bg-[#140039] border border-[#35007f] rounded-xl px-3.5 py-2.5 text-white text-sm focus:border-[#c3f400] outline-none transition-all"
                 />
               </div>
@@ -280,6 +306,7 @@ export const SubscriptionsView: React.FC<SubscriptionsViewProps> = ({
                 <label className="text-[#eaddff] font-semibold block mb-1">Etiqueta</label>
                 <input
                   type="text"
+                  maxLength={50}
                   value={editingPlan.tag}
                   onChange={(e) => setEditingPlan({ ...editingPlan, tag: e.target.value })}
                   className="w-full bg-[#140039] border border-[#35007f] rounded-xl px-3.5 py-2.5 text-white text-sm focus:border-[#c3f400] outline-none transition-all"
@@ -306,7 +333,7 @@ export const SubscriptionsView: React.FC<SubscriptionsViewProps> = ({
       )}
 
       {/* New Plan Modal */}
-      {showNewPlanModal && (
+      {!readOnly && showNewPlanModal && (
         <div className="fixed inset-0 z-50 bg-[#140039]/80 backdrop-blur-md flex items-center justify-center p-4">
           <div className="bg-[#290065] border border-[#35007f] rounded-3xl p-6 md:p-8 max-w-lg w-full shadow-2xl animate-in zoom-in-95 duration-200">
             <h3 className="font-headline text-xl text-white mb-1">Crear Nuevo Plan de Suscripción</h3>
@@ -317,6 +344,7 @@ export const SubscriptionsView: React.FC<SubscriptionsViewProps> = ({
                 <label className="text-[#eaddff] font-semibold block mb-1">Nombre del Plan</label>
                 <input
                   type="text"
+                  maxLength={100}
                   placeholder="ej. Membresía Crossfit Elite"
                   value={newName}
                   onChange={(e) => setNewName(e.target.value)}
@@ -329,6 +357,8 @@ export const SubscriptionsView: React.FC<SubscriptionsViewProps> = ({
                   <label className="text-[#eaddff] font-semibold block mb-1">Precio (MXN)</label>
                   <input
                     type="number"
+                    min="0"
+                    max="1000000"
                     value={newPrice}
                     onChange={(e) => setNewPrice(e.target.value)}
                     className="w-full bg-[#140039] border border-[#35007f] rounded-xl px-3.5 py-2.5 text-white text-sm focus:border-[#c3f400] outline-none transition-all"
@@ -338,6 +368,7 @@ export const SubscriptionsView: React.FC<SubscriptionsViewProps> = ({
                   <label className="text-[#eaddff] font-semibold block mb-1">Periodo</label>
                   <input
                     type="text"
+                    maxLength={50}
                     value={newPeriod}
                     onChange={(e) => setNewPeriod(e.target.value)}
                     placeholder="/mes o /semestre"

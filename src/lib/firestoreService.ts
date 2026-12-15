@@ -6,7 +6,8 @@ import {
   deleteDoc, 
   getDocs, 
   onSnapshot, 
-  query
+  query,
+  limit
 } from 'firebase/firestore';
 import { 
   GoogleAuthProvider, 
@@ -25,15 +26,10 @@ import {
   SystemAlert 
 } from '../types';
 import { 
-  initialMembers, 
   initialPlans, 
-  initialTerminals, 
-  initialInstructors, 
-  initialAccessEvents, 
-  initialSystemAlerts,
-  SAMPLE_DEMO_MEMBERS,
-  SAMPLE_DEMO_INSTRUCTORS
+  initialTerminals
 } from '../data/mockData';
+import { clampText, sanitizeHttpsUrl } from './security';
 
 export enum OperationType {
   CREATE = 'create',
@@ -44,50 +40,132 @@ export enum OperationType {
   WRITE = 'write',
 }
 
-export interface FirestoreErrorInfo {
+export interface DataSyncErrorInfo {
   error: string;
   operationType: OperationType;
   path: string | null;
-  authInfo: {
-    userId?: string | null;
-    email?: string | null;
-    emailVerified?: boolean | null;
-    isAnonymous?: boolean | null;
-    tenantId?: string | null;
-    providerInfo?: {
-      providerId?: string | null;
-      email?: string | null;
-    }[];
-  };
+  authenticated: boolean;
 }
 
 export function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null): never {
-  const errInfo: FirestoreErrorInfo = {
+  const errInfo: DataSyncErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
-    authInfo: {
-      userId: auth.currentUser?.uid,
-      email: auth.currentUser?.email,
-      emailVerified: auth.currentUser?.emailVerified,
-      isAnonymous: auth.currentUser?.isAnonymous,
-      tenantId: auth.currentUser?.tenantId,
-      providerInfo: auth.currentUser?.providerData?.map(provider => ({
-        providerId: provider.providerId,
-        email: provider.email,
-      })) || []
-    },
     operationType,
-    path
+    path,
+    authenticated: Boolean(auth.currentUser),
   };
-  console.error('Firestore Error: ', JSON.stringify(errInfo));
-  throw new Error(JSON.stringify(errInfo));
+  console.error('Data sync error:', errInfo.operationType, errInfo.path, errInfo.error);
+  throw new Error(
+    errInfo.error.includes('permission') || errInfo.error.includes('PERMISSION_DENIED')
+      ? 'Permisos insuficientes para acceder a los registros administrativos. Inicia sesión con una cuenta de administrador autorizada.'
+      : `Error al sincronizar datos (${operationType}).`
+  );
 }
 
-// Sanitizes ID for Firestore doc keys (removes # or invalid chars)
+// Sanitizes ID for document keys (strictly alphanumeric, underscore, hyphen; max 128 chars)
 export function sanitizeDocId(id: string): string {
-  return id.replace(/#/g, 'm_').replace(/[^a-zA-Z0-9_\-]/g, '_');
+  const cleaned = id.replace(/#/g, 'm_').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+  return cleaned || `doc_${Date.now()}`;
 }
 
-// Authentication & OAuth Token In-Memory Storage
+function stripUndefined<T extends Record<string, unknown>>(obj: T): Partial<T> {
+  const result: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (v !== undefined) {
+      result[k] = v;
+    }
+  }
+  return result as Partial<T>;
+}
+
+function sanitizeMemberPayload(member: Member): Record<string, unknown> {
+  const safeAvatar = sanitizeHttpsUrl(member.avatar);
+  return stripUndefined({
+    id: clampText(member.id, 50),
+    name: clampText(member.name, 100),
+    email: clampText(member.email, 100),
+    avatar: safeAvatar || undefined,
+    plan: clampText(member.plan, 50),
+    renewalDate: clampText(member.renewalDate || '', 50),
+    bioStatus: member.bioStatus === 'Registrada' ? 'Registrada' : 'Pendiente',
+    lastAccess: clampText(member.lastAccess || '', 50),
+    location: clampText(member.location || '', 100),
+    status: member.status === 'Suspendido' ? 'Suspendido' : member.status === 'Pendiente' ? 'Pendiente' : 'Activo',
+    phone: member.phone ? clampText(member.phone, 20) : undefined,
+  });
+}
+
+function sanitizePlanPayload(plan: PlanItem): Record<string, unknown> {
+  return stripUndefined({
+    id: clampText(plan.id, 64),
+    name: clampText(plan.name, 100),
+    tag: clampText(plan.tag || '', 50),
+    isPopular: typeof plan.isPopular === 'boolean' ? plan.isPopular : undefined,
+    price: Math.max(0, Math.min(1000000, Number(plan.price) || 0)),
+    period: clampText(plan.period, 50),
+    intervalDescription: clampText(plan.intervalDescription || '', 100),
+    discountNote: plan.discountNote ? clampText(plan.discountNote, 100) : undefined,
+    benefits: Array.isArray(plan.benefits) ? plan.benefits.slice(0, 30).map((b) => clampText(b, 200)) : [],
+    excludedBenefits: Array.isArray(plan.excludedBenefits)
+      ? plan.excludedBenefits.slice(0, 30).map((b) => clampText(b, 200))
+      : [],
+    activeMembers: Math.max(0, Math.trunc(Number(plan.activeMembers) || 0)),
+  });
+}
+
+function sanitizeTerminalPayload(terminal: TerminalDevice): Record<string, unknown> {
+  return stripUndefined({
+    id: clampText(terminal.id, 64),
+    name: clampText(terminal.name, 100),
+    model: clampText(terminal.model, 50),
+    zone: clampText(terminal.zone, 100),
+    ip: clampText(terminal.ip || '', 50),
+    port: Math.max(1, Math.min(65535, Math.trunc(Number(terminal.port) || 4370))),
+    status:
+      terminal.status === 'Fuera de línea' || terminal.status === 'Sincronizando'
+        ? terminal.status
+        : 'En línea',
+    lastPingMs: Math.max(0, Math.min(60000, Math.trunc(Number(terminal.lastPingMs) || 0))),
+    hmacKey: clampText(terminal.hmacKey || '', 100),
+    capacity: clampText(terminal.capacity || '', 50),
+    activeUsers: Math.max(0, Math.trunc(Number(terminal.activeUsers) || 0)),
+  });
+}
+
+function sanitizeInstructorPayload(instructor: Instructor): Record<string, unknown> {
+  const safeAvatar = sanitizeHttpsUrl(instructor.avatar);
+  return stripUndefined({
+    id: clampText(instructor.id, 64),
+    name: clampText(instructor.name, 100),
+    specialty: clampText(instructor.specialty, 100),
+    rating: Math.max(0, Math.min(5, Number(instructor.rating) || 5)),
+    activeClasses: Math.max(0, Math.min(200, Math.trunc(Number(instructor.activeClasses) || 0))),
+    attendanceRate: clampText(instructor.attendanceRate || '100%', 20),
+    bioEnrolled: Boolean(instructor.bioEnrolled),
+    terminalsCount: Math.max(0, Math.min(500, Math.trunc(Number(instructor.terminalsCount) || 0))),
+    schedule: Array.isArray(instructor.schedule) ? instructor.schedule.slice(0, 30).map((s) => clampText(s, 100)) : [],
+    email: clampText(instructor.email, 100),
+    phone: instructor.phone ? clampText(instructor.phone, 20) : undefined,
+    avatar: safeAvatar || undefined,
+  });
+}
+
+function sanitizeAccessEventPayload(event: AccessEvent): Record<string, unknown> {
+  const safeAvatar = sanitizeHttpsUrl(event.avatar);
+  return stripUndefined({
+    id: clampText(event.id, 64),
+    time: clampText(event.time, 20),
+    memberName: clampText(event.memberName, 100),
+    memberId: clampText(event.memberId, 50),
+    avatar: safeAvatar || undefined,
+    terminal: clampText(event.terminal, 100),
+    status: event.status === 'RECHAZADO' || event.status === 'VERIFICANDO' ? event.status : 'APROBADO',
+    detail: clampText(event.detail, 200),
+    isNew: typeof event.isNew === 'boolean' ? event.isNew : undefined,
+  });
+}
+
+// Authentication & OAuth Token In-Memory Storage (never persisted in localStorage)
 let cachedAccessToken: string | null = null;
 
 const googleProvider = new GoogleAuthProvider();
@@ -134,23 +212,22 @@ export function subscribeToAuth(onUserChanged: (user: User | null) => void) {
   });
 }
 
-// Subscriptions
+// Bounded Live Subscriptions (quota-safe)
 export function subscribeToMembers(
   onData: (members: Member[]) => void,
   onError?: (err: Error) => void
 ) {
   const colPath = 'members';
-  const q = query(collection(db, colPath));
+  const q = query(collection(db, colPath), limit(200));
   return onSnapshot(q, (snapshot) => {
     const list: Member[] = [];
     snapshot.forEach(docSnap => {
-      const data = docSnap.data() as Member;
-      list.push(data);
+      list.push(docSnap.data() as Member);
     });
     onData(list);
   }, (error) => {
     try {
-      handleFirestoreError(error, OperationType.GET, colPath);
+      handleFirestoreError(error, OperationType.LIST, colPath);
     } catch (e) {
       if (onError && e instanceof Error) onError(e);
     }
@@ -162,7 +239,7 @@ export function subscribeToPlans(
   onError?: (err: Error) => void
 ) {
   const colPath = 'plans';
-  const q = query(collection(db, colPath));
+  const q = query(collection(db, colPath), limit(50));
   return onSnapshot(q, (snapshot) => {
     const list: PlanItem[] = [];
     snapshot.forEach(docSnap => {
@@ -171,7 +248,7 @@ export function subscribeToPlans(
     onData(list);
   }, (error) => {
     try {
-      handleFirestoreError(error, OperationType.GET, colPath);
+      handleFirestoreError(error, OperationType.LIST, colPath);
     } catch (e) {
       if (onError && e instanceof Error) onError(e);
     }
@@ -183,7 +260,7 @@ export function subscribeToTerminals(
   onError?: (err: Error) => void
 ) {
   const colPath = 'terminals';
-  const q = query(collection(db, colPath));
+  const q = query(collection(db, colPath), limit(50));
   return onSnapshot(q, (snapshot) => {
     const list: TerminalDevice[] = [];
     snapshot.forEach(docSnap => {
@@ -192,7 +269,7 @@ export function subscribeToTerminals(
     onData(list);
   }, (error) => {
     try {
-      handleFirestoreError(error, OperationType.GET, colPath);
+      handleFirestoreError(error, OperationType.LIST, colPath);
     } catch (e) {
       if (onError && e instanceof Error) onError(e);
     }
@@ -204,7 +281,7 @@ export function subscribeToInstructors(
   onError?: (err: Error) => void
 ) {
   const colPath = 'instructors';
-  const q = query(collection(db, colPath));
+  const q = query(collection(db, colPath), limit(50));
   return onSnapshot(q, (snapshot) => {
     const list: Instructor[] = [];
     snapshot.forEach(docSnap => {
@@ -213,7 +290,7 @@ export function subscribeToInstructors(
     onData(list);
   }, (error) => {
     try {
-      handleFirestoreError(error, OperationType.GET, colPath);
+      handleFirestoreError(error, OperationType.LIST, colPath);
     } catch (e) {
       if (onError && e instanceof Error) onError(e);
     }
@@ -225,7 +302,7 @@ export function subscribeToAccessEvents(
   onError?: (err: Error) => void
 ) {
   const colPath = 'accessEvents';
-  const q = query(collection(db, colPath));
+  const q = query(collection(db, colPath), limit(200));
   return onSnapshot(q, (snapshot) => {
     const list: AccessEvent[] = [];
     snapshot.forEach(docSnap => {
@@ -234,7 +311,7 @@ export function subscribeToAccessEvents(
     onData(list);
   }, (error) => {
     try {
-      handleFirestoreError(error, OperationType.GET, colPath);
+      handleFirestoreError(error, OperationType.LIST, colPath);
     } catch (e) {
       if (onError && e instanceof Error) onError(e);
     }
@@ -246,7 +323,7 @@ export function subscribeToAlerts(
   onError?: (err: Error) => void
 ) {
   const colPath = 'alerts';
-  const q = query(collection(db, colPath));
+  const q = query(collection(db, colPath), limit(50));
   return onSnapshot(q, (snapshot) => {
     const list: SystemAlert[] = [];
     snapshot.forEach(docSnap => {
@@ -255,19 +332,19 @@ export function subscribeToAlerts(
     onData(list);
   }, (error) => {
     try {
-      handleFirestoreError(error, OperationType.GET, colPath);
+      handleFirestoreError(error, OperationType.LIST, colPath);
     } catch (e) {
       if (onError && e instanceof Error) onError(e);
     }
   });
 }
 
-// Mutations
+// Mutations with schema-compliant payload sanitization
 export async function addMemberToFirestore(member: Member): Promise<void> {
   const docId = sanitizeDocId(member.id);
   const path = `members/${docId}`;
   try {
-    await setDoc(doc(db, 'members', docId), member);
+    await setDoc(doc(db, 'members', docId), sanitizeMemberPayload(member));
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -297,7 +374,7 @@ export async function addPlanToFirestore(plan: PlanItem): Promise<void> {
   const docId = sanitizeDocId(plan.id);
   const path = `plans/${docId}`;
   try {
-    await setDoc(doc(db, 'plans', docId), plan);
+    await setDoc(doc(db, 'plans', docId), sanitizePlanPayload(plan));
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -307,7 +384,7 @@ export async function updatePlanInFirestore(plan: PlanItem): Promise<void> {
   const docId = sanitizeDocId(plan.id);
   const path = `plans/${docId}`;
   try {
-    await setDoc(doc(db, 'plans', docId), plan);
+    await setDoc(doc(db, 'plans', docId), sanitizePlanPayload(plan));
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -327,7 +404,7 @@ export async function addTerminalToFirestore(terminal: TerminalDevice): Promise<
   const docId = sanitizeDocId(terminal.id);
   const path = `terminals/${docId}`;
   try {
-    await setDoc(doc(db, 'terminals', docId), terminal);
+    await setDoc(doc(db, 'terminals', docId), sanitizeTerminalPayload(terminal));
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -337,7 +414,7 @@ export async function updateTerminalInFirestore(terminal: TerminalDevice): Promi
   const docId = sanitizeDocId(terminal.id);
   const path = `terminals/${docId}`;
   try {
-    await setDoc(doc(db, 'terminals', docId), terminal);
+    await setDoc(doc(db, 'terminals', docId), sanitizeTerminalPayload(terminal));
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -347,7 +424,7 @@ export async function addInstructorToFirestore(instructor: Instructor): Promise<
   const docId = sanitizeDocId(instructor.id);
   const path = `instructors/${docId}`;
   try {
-    await setDoc(doc(db, 'instructors', docId), instructor);
+    await setDoc(doc(db, 'instructors', docId), sanitizeInstructorPayload(instructor));
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -367,7 +444,7 @@ export async function addAccessEventToFirestore(event: AccessEvent): Promise<voi
   const docId = sanitizeDocId(event.id);
   const path = `accessEvents/${docId}`;
   try {
-    await setDoc(doc(db, 'accessEvents', docId), event);
+    await setDoc(doc(db, 'accessEvents', docId), sanitizeAccessEventPayload(event));
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -387,38 +464,20 @@ export interface MigrationSummary {
 export async function checkFirestoreHasData(): Promise<boolean> {
   const path = 'plans';
   try {
-    const snap = await getDocs(collection(db, path));
+    const snap = await getDocs(query(collection(db, path), limit(1)));
     return !snap.empty;
   } catch (err) {
-    console.warn('Could not check firestore data status:', err);
+    console.warn('Could not check database data status:', err);
     return false;
   }
 }
 
-// Initializes standard catalogs (plans and terminals) in Firestore
+// Initializes standard catalogs (plans and terminals)
 export async function initializeDefaultCatalogsInFirestore(): Promise<void> {
   for (const p of initialPlans) {
-    const docId = sanitizeDocId(p.id);
-    await setDoc(doc(db, 'plans', docId), p);
+    await addPlanToFirestore(p);
   }
   for (const t of initialTerminals) {
-    const docId = sanitizeDocId(t.id);
-    await setDoc(doc(db, 'terminals', docId), t);
+    await addTerminalToFirestore(t);
   }
-}
-
-// Optional: seed demo sample members and instructors for testing
-export async function loadDemoSampleDataToFirestore(): Promise<{ membersCount: number; instructorsCount: number }> {
-  for (const m of SAMPLE_DEMO_MEMBERS) {
-    const docId = sanitizeDocId(m.id);
-    await setDoc(doc(db, 'members', docId), m);
-  }
-  for (const inst of SAMPLE_DEMO_INSTRUCTORS) {
-    const docId = sanitizeDocId(inst.id);
-    await setDoc(doc(db, 'instructors', docId), inst);
-  }
-  return {
-    membersCount: SAMPLE_DEMO_MEMBERS.length,
-    instructorsCount: SAMPLE_DEMO_INSTRUCTORS.length
-  };
 }

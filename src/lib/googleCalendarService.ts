@@ -1,7 +1,21 @@
 import { GoogleCalendarEvent } from '../types';
 import { getCachedAccessToken } from './firestoreService';
+import { clampText, isValidEmail, sanitizeGoogleCalendarUrl } from './security';
 
 const CALENDAR_API_BASE = 'https://www.googleapis.com/calendar/v3/calendars/primary/events';
+
+function formatUpstreamError(status: number, actionLabel: string): Error {
+  if (status === 401) {
+    return new Error('El token de Google Calendar ha expirado. Por favor reconecta tu cuenta.');
+  }
+  if (status === 403) {
+    return new Error('No tienes permisos suficientes en Google Calendar para esta operación.');
+  }
+  if (status === 404) {
+    return new Error('El evento solicitado no fue encontrado en Google Calendar.');
+  }
+  return new Error(`Error ${status} al ${actionLabel} en Google Calendar. Intenta nuevamente.`);
+}
 
 export async function fetchGoogleCalendarEvents(
   tokenOverride?: string | null,
@@ -24,18 +38,14 @@ export async function fetchGoogleCalendarEvents(
   });
 
   if (!res.ok) {
-    const errorBody = await res.text();
-    if (res.status === 401) {
-      throw new Error('El token de Google Calendar ha expirado. Por favor reconecta tu cuenta.');
-    }
-    throw new Error(`Error ${res.status} al consultar Google Calendar: ${errorBody}`);
+    throw formatUpstreamError(res.status, 'consultar eventos');
   }
 
   const data = await res.json();
-  const items: any[] = data.items || [];
+  const items: any[] = Array.isArray(data?.items) ? data.items : [];
 
   return items.map((item) => ({
-    id: item.id,
+    id: String(item.id || ''),
     summary: item.summary || 'Evento sin título',
     description: item.description || '',
     location: item.location || '',
@@ -49,12 +59,14 @@ export async function fetchGoogleCalendarEvents(
       date: item.end?.date,
       timeZone: item.end?.timeZone,
     },
-    attendees: item.attendees?.map((a: any) => ({
-      email: a.email,
-      displayName: a.displayName,
-      responseStatus: a.responseStatus,
-    })),
-    htmlLink: item.htmlLink,
+    attendees: Array.isArray(item.attendees)
+      ? item.attendees.map((a: any) => ({
+          email: String(a.email || ''),
+          displayName: a.displayName ? String(a.displayName) : undefined,
+          responseStatus: a.responseStatus ? String(a.responseStatus) : undefined,
+        }))
+      : undefined,
+    htmlLink: sanitizeGoogleCalendarUrl(item.htmlLink) || undefined,
   }));
 }
 
@@ -76,20 +88,36 @@ export async function createGoogleCalendarEvent(
     throw new Error('Inicia sesión con Google para agendar en tu Google Calendar.');
   }
 
-  const bodyPayload: any = {
-    summary: params.summary,
-    description: params.description || '',
-    location: params.location || 'Gimnasio Gymflow Central',
+  const startMs = Date.parse(params.startDateTime);
+  const endMs = Date.parse(params.endDateTime);
+  if (Number.isNaN(startMs) || Number.isNaN(endMs) || endMs <= startMs) {
+    throw new Error('La hora de término debe ser posterior a la hora de inicio.');
+  }
+
+  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'America/Mexico_City';
+
+  const bodyPayload: Record<string, unknown> = {
+    summary: clampText(params.summary, 150),
+    description: clampText(params.description || '', 1500),
+    location: clampText(params.location || 'Gimnasio Gymflow Central', 150),
     start: {
-      dateTime: params.startDateTime,
+      dateTime: new Date(startMs).toISOString(),
+      timeZone,
     },
     end: {
-      dateTime: params.endDateTime,
+      dateTime: new Date(endMs).toISOString(),
+      timeZone,
     },
   };
 
   if (params.attendees && params.attendees.length > 0) {
-    bodyPayload.attendees = params.attendees.map((email) => ({ email }));
+    const validAttendees = params.attendees
+      .map((email) => email.trim())
+      .filter((email) => isValidEmail(email))
+      .slice(0, 20);
+    if (validAttendees.length > 0) {
+      bodyPayload.attendees = validAttendees.map((email) => ({ email }));
+    }
   }
 
   const res = await fetch(CALENDAR_API_BASE, {
@@ -102,19 +130,18 @@ export async function createGoogleCalendarEvent(
   });
 
   if (!res.ok) {
-    const errorBody = await res.text();
-    throw new Error(`Error al crear evento en Google Calendar: ${errorBody}`);
+    throw formatUpstreamError(res.status, 'crear el evento');
   }
 
   const created = await res.json();
   return {
-    id: created.id,
-    summary: created.summary,
-    description: created.description,
-    location: created.location,
-    start: created.start,
-    end: created.end,
-    htmlLink: created.htmlLink,
+    id: String(created.id || ''),
+    summary: created.summary || params.summary,
+    description: created.description || '',
+    location: created.location || '',
+    start: created.start || {},
+    end: created.end || {},
+    htmlLink: sanitizeGoogleCalendarUrl(created.htmlLink) || undefined,
   };
 }
 
@@ -126,8 +153,12 @@ export async function deleteGoogleCalendarEvent(
   if (!token) {
     throw new Error('Inicia sesión con Google para eliminar el evento.');
   }
+  const cleanId = typeof eventId === 'string' ? eventId.trim() : '';
+  if (!cleanId) {
+    throw new Error('Identificador de evento no válido.');
+  }
 
-  const res = await fetch(`${CALENDAR_API_BASE}/${encodeURIComponent(eventId)}`, {
+  const res = await fetch(`${CALENDAR_API_BASE}/${encodeURIComponent(cleanId)}`, {
     method: 'DELETE',
     headers: {
       Authorization: `Bearer ${token}`,
@@ -135,7 +166,6 @@ export async function deleteGoogleCalendarEvent(
   });
 
   if (!res.ok && res.status !== 204 && res.status !== 410) {
-    const errorBody = await res.text();
-    throw new Error(`Error al eliminar evento en Google Calendar: ${errorBody}`);
+    throw formatUpstreamError(res.status, 'eliminar el evento');
   }
 }

@@ -7,7 +7,21 @@ export type NavigationTab =
   | 'terminales'
   | 'instructores'
   | 'calendar'
-  | 'gemini';
+  | 'gemini'
+  | 'usuarios';
+
+export type UserRole = 'superadmin' | 'admin' | 'user';
+
+export interface SystemUser {
+  id: string;
+  username: string;
+  displayName: string;
+  role: UserRole;
+  active: boolean;
+  mustChangeCredentials?: boolean;
+  createdAt: string;
+  updatedAt?: string;
+}
 
 export interface Member {
   id: string;

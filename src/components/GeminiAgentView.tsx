@@ -17,6 +17,7 @@ import {
   FileText
 } from 'lucide-react';
 import { GeminiChatMessage, Member, PlanItem, TerminalDevice, Instructor } from '../types';
+import { getAuthToken } from '../lib/authService';
 
 interface GeminiAgentViewProps {
   members: Member[];
@@ -92,9 +93,13 @@ export const GeminiAgentView: React.FC<GeminiAgentViewProps> = ({
     setIsLoading(true);
 
     try {
+      const token = getAuthToken();
       const response = await fetch('/api/gemini/chat', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
         body: JSON.stringify({
           message: query,
           gymContext,
@@ -130,13 +135,18 @@ export const GeminiAgentView: React.FC<GeminiAgentViewProps> = ({
     }
   };
 
-  const handleCopyText = (id: string, text: string) => {
-    navigator.clipboard.writeText(text);
-    setCopiedId(id);
-    setTimeout(() => setCopiedId(null), 2500);
+  const handleCopyText = async (id: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedId(id);
+      setTimeout(() => setCopiedId(null), 2500);
+    } catch {
+      console.warn('Clipboard write unavailable in current context');
+    }
   };
 
   const handleTriggerQuickAction = async (actionType: 'schedule-classes' | 'overdue-draft' | 'bio-campaign') => {
+    if (isLoading) return;
     setIsLoading(true);
     let promptTitle = '';
     if (actionType === 'schedule-classes') promptTitle = '🗓️ Propuesta de Clases para Google Calendar';
@@ -152,13 +162,20 @@ export const GeminiAgentView: React.FC<GeminiAgentViewProps> = ({
     setMessages(prev => [...prev, userMsg]);
 
     try {
+      const token = getAuthToken();
       const res = await fetch('/api/gemini/organize', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
         body: JSON.stringify({ actionType, gymContext })
       });
 
-      if (!res.ok) throw new Error('Error al ejecutar organizador');
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.error || `Error ${res.status}`);
+      }
       const data = await res.json();
 
       const modelReply: GeminiChatMessage = {
@@ -170,6 +187,13 @@ export const GeminiAgentView: React.FC<GeminiAgentViewProps> = ({
       setMessages(prev => [...prev, modelReply]);
     } catch (err: any) {
       console.error('Error in quick action:', err);
+      const errorReply: GeminiChatMessage = {
+        id: `err-${Date.now()}`,
+        role: 'model',
+        text: `No se pudo completar la acción rápida: ${err?.message || 'Error de conexión con el servidor'}.`,
+        timestamp: new Date().toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit' })
+      };
+      setMessages(prev => [...prev, errorReply]);
     } finally {
       setIsLoading(false);
     }
@@ -182,7 +206,7 @@ export const GeminiAgentView: React.FC<GeminiAgentViewProps> = ({
         <div>
           <div className="flex items-center gap-2 mb-1">
             <span className="font-body text-xs uppercase tracking-widest text-[#c3f400] font-bold">
-              Gemini 3.8 Flash Agent
+              Agente Operativo IA
             </span>
             <span className="px-2.5 py-0.5 rounded-full bg-[#35007f] text-[#c3f400] text-[10px] font-mono font-bold border border-[#42009b]">
               Activo en Servidor
@@ -300,6 +324,7 @@ export const GeminiAgentView: React.FC<GeminiAgentViewProps> = ({
             >
               <input
                 type="text"
+                maxLength={2000}
                 value={inputPrompt}
                 onChange={(e) => setInputPrompt(e.target.value)}
                 placeholder="Pide organizar clases, redactar avisos o estructurar turnos..."

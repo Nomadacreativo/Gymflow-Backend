@@ -7,7 +7,9 @@ import {
   TerminalDevice, 
   Instructor, 
   AccessEvent, 
-  SystemAlert 
+  SystemAlert,
+  SystemUser,
+  UserRole
 } from './types';
 import { 
   initialMembers, 
@@ -29,6 +31,7 @@ import {
   subscribeToAlerts,
   addMemberToFirestore,
   updateMemberStatusInFirestore,
+  deleteMemberFromFirestore,
   addPlanToFirestore,
   updatePlanInFirestore,
   addTerminalToFirestore,
@@ -37,6 +40,8 @@ import {
   addAccessEventToFirestore,
   checkFirestoreHasData
 } from './lib/firestoreService';
+import { logoutSession } from './lib/authService';
+import { clampText, generateSecureId, isValidEmail } from './lib/security';
 
 import { Sidebar } from './components/Sidebar';
 import { Header } from './components/Header';
@@ -50,6 +55,8 @@ import { InstructorsView } from './components/InstructorsView';
 import { GoogleCalendarView } from './components/GoogleCalendarView';
 import { GeminiAgentView } from './components/GeminiAgentView';
 import { CloudMigrationModal } from './components/CloudMigrationModal';
+import { LoginView } from './components/LoginView';
+import { UsersManagementView } from './components/UsersManagementView';
 
 import { 
   X, 
@@ -72,10 +79,21 @@ import {
   LogIn,
   RefreshCw,
   Sparkles,
-  Calendar
+  Calendar,
+  KeyRound,
+  AlertTriangle
 } from 'lucide-react';
 
+function canAccessTab(role: UserRole, tab: NavigationTab): boolean {
+  if (role === 'superadmin') return true;
+  return tab === 'miembros' || tab === 'suscripciones';
+}
+
 export default function App() {
+  // System Authentication & RBAC State
+  const [systemUser, setSystemUser] = useState<SystemUser | null>(null);
+  const isSuperAdmin = systemUser?.role === 'superadmin';
+
   // Navigation & View States
   const [currentTab, setCurrentTab] = useState<NavigationTab>('dashboard');
   const [isMobileExecutivePreview, setIsMobileExecutivePreview] = useState<boolean>(false);
@@ -106,7 +124,7 @@ export default function App() {
   // Form states for New Member Modal
   const [newMemberName, setNewMemberName] = useState('');
   const [newMemberEmail, setNewMemberEmail] = useState('');
-  const [newMemberPlan, setNewMemberPlan] = useState('Titanio Pro');
+  const [newMemberPlan, setNewMemberPlan] = useState(initialPlans[0]?.name || 'Mensual');
   const [newMemberBio, setNewMemberBio] = useState<'Registrada' | 'Pendiente'>('Registrada');
 
   // Form states for Receipt Modal
@@ -114,6 +132,7 @@ export default function App() {
   const [receiptAmount, setReceiptAmount] = useState('899');
   const [receiptMethod, setReceiptMethod] = useState('Tarjeta de Débito / Terminal');
   const [receiptSuccess, setReceiptSuccess] = useState(false);
+  const [receiptError, setReceiptError] = useState<string | null>(null);
 
   // Listen to Firebase Auth state
   useEffect(() => {
@@ -140,6 +159,15 @@ export default function App() {
 
     setIsSyncing(true);
     const unsubs: (() => void)[] = [];
+    let permissionNotified = false;
+    const handleSyncError = (err: Error) => {
+      setIsSyncing(false);
+      if (!permissionNotified) {
+        permissionNotified = true;
+        setCloudNotification(err.message);
+        setTimeout(() => setCloudNotification(null), 5000);
+      }
+    };
 
     const unsubMembers = subscribeToMembers((liveMembers) => {
       setMembers(liveMembers);
@@ -147,32 +175,32 @@ export default function App() {
         setHasFirestoreData(true);
       }
       setIsSyncing(false);
-    });
+    }, handleSyncError);
     unsubs.push(unsubMembers);
 
     const unsubPlans = subscribeToPlans((livePlans) => {
       if (livePlans.length > 0) setPlans(livePlans);
-    });
+    }, handleSyncError);
     unsubs.push(unsubPlans);
 
     const unsubTerminals = subscribeToTerminals((liveTerminals) => {
       if (liveTerminals.length > 0) setTerminals(liveTerminals);
-    });
+    }, handleSyncError);
     unsubs.push(unsubTerminals);
 
     const unsubInstructors = subscribeToInstructors((liveInstructors) => {
       setInstructors(liveInstructors);
-    });
+    }, handleSyncError);
     unsubs.push(unsubInstructors);
 
     const unsubEvents = subscribeToAccessEvents((liveEvents) => {
       setAccessEvents(liveEvents);
-    });
+    }, handleSyncError);
     unsubs.push(unsubEvents);
 
     const unsubAlerts = subscribeToAlerts((liveAlerts) => {
       setAlerts(liveAlerts);
-    });
+    }, handleSyncError);
     unsubs.push(unsubAlerts);
 
     return () => {
@@ -180,8 +208,40 @@ export default function App() {
     };
   }, [user]);
 
-  // Auth Handlers
+  // System Login / Logout Handlers
+  const handleSystemLogin = (loggedUser: SystemUser) => {
+    setSystemUser(loggedUser);
+    setCurrentTab(loggedUser.role === 'superadmin' ? 'dashboard' : 'miembros');
+    setIsMobileExecutivePreview(false);
+    setIsMobileMenuOpen(false);
+    setSearchQuery('');
+    setCloudNotification(`Sesión iniciada como ${loggedUser.displayName} (@${loggedUser.username}).`);
+    setTimeout(() => setCloudNotification(null), 4000);
+  };
+
+  const handleSystemLogout = async () => {
+    await logoutSession();
+    setSystemUser(null);
+    setShowNewMemberModal(false);
+    setShowReceiptModal(false);
+    setShowMigrationModal(false);
+    setIsMobileExecutivePreview(false);
+    setIsMobileMenuOpen(false);
+    setSearchQuery('');
+  };
+
+  const handleSelectTab = (tab: NavigationTab) => {
+    if (!systemUser) return;
+    if (!canAccessTab(systemUser.role, tab)) {
+      setCurrentTab('miembros');
+      return;
+    }
+    setCurrentTab(tab);
+  };
+
+  // Auth Handlers (Google Workspace / Calendar Sync)
   const handleGoogleLogin = async () => {
+    if (!isSuperAdmin) return;
     try {
       const { user: loggedUser } = await loginWithGoogle();
       setUser(loggedUser);
@@ -189,6 +249,8 @@ export default function App() {
       setTimeout(() => setCloudNotification(null), 4500);
     } catch (err) {
       console.error('Error in Google Login:', err);
+      setCloudNotification('No se pudo conectar con Google. Verifica el permiso emergente e intenta de nuevo.');
+      setTimeout(() => setCloudNotification(null), 4500);
     }
   };
 
@@ -196,24 +258,31 @@ export default function App() {
     try {
       await logoutUser();
       setUser(null);
-      setCloudNotification('Sesión finalizada. Base de datos en modo local.');
+      setCloudNotification('Sesión de Google finalizada. Base de datos en modo local.');
       setTimeout(() => setCloudNotification(null), 3000);
     } catch (err) {
       console.error('Error logging out:', err);
+      setCloudNotification('No se pudo cerrar la sesión de Google. Intenta nuevamente.');
+      setTimeout(() => setCloudNotification(null), 4000);
     }
   };
 
   // Handlers for Data Mutations
   const handleCreateMember = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newMemberName.trim()) return;
+    const cleanName = clampText(newMemberName, 100);
+    if (!cleanName) return;
 
-    const newId = `GYM-${Math.floor(1000 + Math.random() * 9000)}`;
+    const cleanEmailInput = clampText(newMemberEmail, 100);
+    const slug = cleanName.toLowerCase().replace(/[^a-z0-9]+/g, '.').replace(/^\.+|\.+$/g, '') || 'socio';
+    const finalEmail = cleanEmailInput && isValidEmail(cleanEmailInput) ? cleanEmailInput : `${slug}@gymflow.mx`;
+
+    const newId = generateSecureId('GYM-', 3).toUpperCase();
     const newMember: Member = {
       id: newId,
-      name: newMemberName,
-      email: newMemberEmail || `${newMemberName.toLowerCase().replace(/\s+/g, '.')}@email.com`,
-      plan: newMemberPlan as any,
+      name: cleanName,
+      email: finalEmail,
+      plan: clampText(newMemberPlan || plans[0]?.name || 'Mensual', 50),
       renewalDate: 'Renueva en 30 días',
       bioStatus: newMemberBio,
       lastAccess: 'Hoy (Enrolamiento inicial)',
@@ -221,7 +290,7 @@ export default function App() {
       status: 'Activo'
     };
 
-    setMembers([newMember, ...members]);
+    setMembers(prev => [newMember, ...prev]);
     setShowNewMemberModal(false);
     setNewMemberName('');
     setNewMemberEmail('');
@@ -229,7 +298,7 @@ export default function App() {
     // Also record access log
     const now = new Date().toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
     const newEvent: AccessEvent = {
-      id: `ev-${Date.now()}`,
+      id: generateSecureId('ev-', 4),
       time: now,
       memberName: newMember.name,
       memberId: `ID: ${newMember.id}`,
@@ -238,22 +307,31 @@ export default function App() {
       detail: 'Enrolamiento inicial completado con éxito',
       isNew: true
     };
-    setAccessEvents([newEvent, ...accessEvents]);
+    setAccessEvents(prev => [newEvent, ...prev]);
 
     if (user) {
       try {
         await addMemberToFirestore(newMember);
         await addAccessEventToFirestore(newEvent);
-        setCloudNotification(`Socio ${newMember.name} guardado en Cloud Firestore.`);
+        setCloudNotification(`Socio ${newMember.name} guardado en PostgreSQL.`);
         setTimeout(() => setCloudNotification(null), 3500);
       } catch (err) {
-        console.error('Error writing member to Firestore:', err);
+        console.error('Error writing member:', err);
+        setCloudNotification('El socio se registró en pantalla, pero falló la sincronización remota.');
+        setTimeout(() => setCloudNotification(null), 4500);
       }
     }
   };
 
   const handleCreateReceipt = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!isSuperAdmin) return;
+    const parsedAmount = parseFloat(receiptAmount);
+    if (!receiptMemberId.trim() || !Number.isFinite(parsedAmount) || parsedAmount <= 0 || parsedAmount > 1000000) {
+      setReceiptError('Ingresa un identificador de socio y un monto válido mayor a $0 MXN.');
+      return;
+    }
+    setReceiptError(null);
     setReceiptSuccess(true);
     setTimeout(() => {
       setReceiptSuccess(false);
@@ -269,93 +347,141 @@ export default function App() {
         setCloudNotification(`Estatus de socio actualizado a: ${newStatus}`);
         setTimeout(() => setCloudNotification(null), 3000);
       } catch (err) {
-        console.error('Error updating status in Firestore:', err);
+        console.error('Error updating status:', err);
+        setCloudNotification('No se pudo sincronizar el cambio de estatus con el servidor.');
+        setTimeout(() => setCloudNotification(null), 4500);
       }
     }
   };
 
+  const handleDeleteMember = async (id: string) => {
+    const target = members.find(m => m.id === id);
+    setMembers(prev => prev.filter(m => m.id !== id));
+    if (user) {
+      try {
+        await deleteMemberFromFirestore(id);
+      } catch (err) {
+        console.error('Error deleting member:', err);
+        setCloudNotification('No se pudo eliminar el socio en el servidor remoto.');
+        setTimeout(() => setCloudNotification(null), 4500);
+        return;
+      }
+    }
+    setCloudNotification(
+      target ? `Socio ${target.name} eliminado de la base de datos.` : 'Socio eliminado de la base de datos.'
+    );
+    setTimeout(() => setCloudNotification(null), 3500);
+  };
+
   const handleUpdatePlan = async (updatedPlan: PlanItem) => {
+    if (!isSuperAdmin) return;
     setPlans(prev => prev.map(p => p.id === updatedPlan.id ? updatedPlan : p));
     if (user) {
       try {
         await updatePlanInFirestore(updatedPlan);
-        setCloudNotification(`Plan ${updatedPlan.name} actualizado en Firestore.`);
+        setCloudNotification(`Plan ${updatedPlan.name} actualizado en PostgreSQL.`);
         setTimeout(() => setCloudNotification(null), 3000);
       } catch (err) {
-        console.error('Error updating plan in Firestore:', err);
+        console.error('Error updating plan:', err);
+        setCloudNotification('No se pudo sincronizar la actualización del plan.');
+        setTimeout(() => setCloudNotification(null), 4500);
       }
     }
   };
 
   const handleAddNewPlan = async (newPlan: PlanItem) => {
+    if (!isSuperAdmin) return;
     setPlans(prev => [...prev, newPlan]);
     if (user) {
       try {
         await addPlanToFirestore(newPlan);
-        setCloudNotification(`Nuevo plan ${newPlan.name} registrado en Firestore.`);
+        setCloudNotification(`Nuevo plan ${newPlan.name} registrado en PostgreSQL.`);
         setTimeout(() => setCloudNotification(null), 3000);
       } catch (err) {
-        console.error('Error adding plan to Firestore:', err);
+        console.error('Error adding plan:', err);
+        setCloudNotification('No se pudo sincronizar el nuevo plan con el servidor.');
+        setTimeout(() => setCloudNotification(null), 4500);
       }
     }
   };
 
   const handleAddTerminal = async (newTerminal: TerminalDevice) => {
+    if (!isSuperAdmin) return;
     setTerminals(prev => [...prev, newTerminal]);
     if (user) {
       try {
         await addTerminalToFirestore(newTerminal);
-        setCloudNotification(`Terminal ${newTerminal.name} vinculada en Firestore.`);
+        setCloudNotification(`Terminal ${newTerminal.name} vinculada en Edge Connector LAN.`);
         setTimeout(() => setCloudNotification(null), 3000);
       } catch (err) {
-        console.error('Error adding terminal to Firestore:', err);
+        console.error('Error adding terminal:', err);
+        setCloudNotification('No se pudo sincronizar la terminal con el servidor.');
+        setTimeout(() => setCloudNotification(null), 4500);
       }
     }
   };
 
   const handleRestartTerminal = async (id: string) => {
+    if (!isSuperAdmin) return;
     setTerminals(prev => prev.map(t => t.id === id ? { ...t, status: 'En línea', lastPingMs: 12 } : t));
     const term = terminals.find(t => t.id === id);
     if (term && user) {
       try {
         await updateTerminalInFirestore({ ...term, status: 'En línea', lastPingMs: 12 });
       } catch (err) {
-        console.error('Error updating terminal in Firestore:', err);
+        console.error('Error updating terminal:', err);
+        setCloudNotification('No se pudo sincronizar el reinicio de la terminal.');
+        setTimeout(() => setCloudNotification(null), 4500);
       }
     }
   };
 
   const handleAddInstructor = async (newInstructor: Instructor) => {
+    if (!isSuperAdmin) return;
     setInstructors(prev => [...prev, newInstructor]);
     if (user) {
       try {
         await addInstructorToFirestore(newInstructor);
-        setCloudNotification(`Instructor ${newInstructor.name} registrado en Firestore.`);
+        setCloudNotification(`Instructor ${newInstructor.name} registrado en PostgreSQL.`);
         setTimeout(() => setCloudNotification(null), 3000);
       } catch (err) {
-        console.error('Error adding instructor to Firestore:', err);
+        console.error('Error adding instructor:', err);
+        setCloudNotification('No se pudo sincronizar el instructor con el servidor.');
+        setTimeout(() => setCloudNotification(null), 4500);
       }
     }
   };
 
   const handleAddSimulatedAccessEvent = async (ev: AccessEvent) => {
+    if (!isSuperAdmin) return;
     setAccessEvents(prev => [ev, ...prev]);
     if (user) {
       try {
         await addAccessEventToFirestore(ev);
       } catch (err) {
-        console.error('Error adding access event to Firestore:', err);
+        console.error('Error adding access event:', err);
+        setCloudNotification('No se pudo registrar el evento de acceso en el servidor.');
+        setTimeout(() => setCloudNotification(null), 4500);
       }
     }
   };
 
-  // Render view router
+  // Require authenticated system user before entering back-office
+  if (!systemUser) {
+    return <LoginView onLoginSuccess={handleSystemLogin} />;
+  }
+
+  // Render view router with strict role enforcement
+  const activeTab: NavigationTab = canAccessTab(systemUser.role, currentTab)
+    ? currentTab
+    : 'miembros';
+
   const renderCurrentView = () => {
-    switch (currentTab) {
+    switch (activeTab) {
       case 'dashboard':
         return (
           <DashboardView
-            onNavigate={(tab) => setCurrentTab(tab)}
+            onNavigate={handleSelectTab}
             onOpenNewMember={() => setShowNewMemberModal(true)}
             onOpenReceipt={() => setShowReceiptModal(true)}
             alerts={alerts}
@@ -372,6 +498,7 @@ export default function App() {
             members={members}
             onOpenNewMember={() => setShowNewMemberModal(true)}
             onUpdateMemberStatus={handleUpdateMemberStatus}
+            onDeleteMember={handleDeleteMember}
             searchQuery={searchQuery}
           />
         );
@@ -381,7 +508,7 @@ export default function App() {
             user={user}
             onLogin={handleGoogleLogin}
             instructors={instructors}
-            onOpenGeminiOrganizer={() => setCurrentTab('gemini')}
+            onOpenGeminiOrganizer={() => handleSelectTab('gemini')}
           />
         );
       case 'gemini':
@@ -391,7 +518,7 @@ export default function App() {
             plans={plans}
             terminals={terminals}
             instructors={instructors}
-            onNavigateToCalendar={() => setCurrentTab('calendar')}
+            onNavigateToCalendar={() => handleSelectTab('calendar')}
           />
         );
       case 'suscripciones':
@@ -400,6 +527,7 @@ export default function App() {
             plans={plans}
             onUpdatePlan={handleUpdatePlan}
             onAddNewPlan={handleAddNewPlan}
+            readOnly={!isSuperAdmin}
           />
         );
       case 'accesos':
@@ -408,6 +536,8 @@ export default function App() {
             events={accessEvents}
             onAddSimulatedEvent={handleAddSimulatedAccessEvent}
             searchQuery={searchQuery}
+            terminalsCount={terminals.length}
+            onlineTerminalsCount={terminals.filter(t => t.status === 'En línea').length}
           />
         );
       case 'terminales':
@@ -423,7 +553,14 @@ export default function App() {
           <InstructorsView
             instructors={instructors}
             onAddInstructor={handleAddInstructor}
-            onNavigateToCalendar={() => setCurrentTab('calendar')}
+            onNavigateToCalendar={() => handleSelectTab('calendar')}
+          />
+        );
+      case 'usuarios':
+        return (
+          <UsersManagementView
+            currentUser={systemUser}
+            onCurrentUserUpdated={setSystemUser}
           />
         );
       default:
@@ -489,55 +626,81 @@ export default function App() {
 
             {/* Mobile Bottom Executive Navigation Dock */}
             <nav className="absolute bottom-0 left-0 right-0 h-16 bg-[#140039]/95 backdrop-blur-xl border-t border-[#24005b] flex items-center justify-around px-2 z-30 shadow-lg">
-              <button
-                onClick={() => setCurrentTab('dashboard')}
-                className={`flex flex-col items-center gap-1 py-1 px-2 rounded-xl transition-all ${
-                  currentTab === 'dashboard' ? 'text-[#c3f400] font-bold' : 'text-[#c4c9ac] hover:text-[#eaddff]'
-                }`}
-              >
-                <LayoutDashboard className="w-5 h-5" />
-                <span className="text-[10px] font-medium">Panel</span>
-              </button>
+              {isSuperAdmin ? (
+                <>
+                  <button
+                    onClick={() => handleSelectTab('dashboard')}
+                    className={`flex flex-col items-center gap-1 py-1 px-2 rounded-xl transition-all ${
+                      activeTab === 'dashboard' ? 'text-[#c3f400] font-bold' : 'text-[#c4c9ac] hover:text-[#eaddff]'
+                    }`}
+                  >
+                    <LayoutDashboard className="w-5 h-5" />
+                    <span className="text-[10px] font-medium">Panel</span>
+                  </button>
 
-              <button
-                onClick={() => setCurrentTab('miembros')}
-                className={`flex flex-col items-center gap-1 py-1 px-2 rounded-xl transition-all ${
-                  currentTab === 'miembros' ? 'text-[#c3f400] font-bold' : 'text-[#c4c9ac] hover:text-[#eaddff]'
-                }`}
-              >
-                <Users className="w-5 h-5" />
-                <span className="text-[10px] font-medium">Socios</span>
-              </button>
+                  <button
+                    onClick={() => handleSelectTab('miembros')}
+                    className={`flex flex-col items-center gap-1 py-1 px-2 rounded-xl transition-all ${
+                      activeTab === 'miembros' ? 'text-[#c3f400] font-bold' : 'text-[#c4c9ac] hover:text-[#eaddff]'
+                    }`}
+                  >
+                    <Users className="w-5 h-5" />
+                    <span className="text-[10px] font-medium">Socios</span>
+                  </button>
 
-              <button
-                onClick={() => setCurrentTab('calendar')}
-                className={`flex flex-col items-center gap-1 py-1 px-2 rounded-xl transition-all ${
-                  currentTab === 'calendar' ? 'text-[#c3f400] font-bold' : 'text-[#c4c9ac] hover:text-[#eaddff]'
-                }`}
-              >
-                <Calendar className="w-5 h-5" />
-                <span className="text-[10px] font-medium">Calendar</span>
-              </button>
+                  <button
+                    onClick={() => handleSelectTab('calendar')}
+                    className={`flex flex-col items-center gap-1 py-1 px-2 rounded-xl transition-all ${
+                      activeTab === 'calendar' ? 'text-[#c3f400] font-bold' : 'text-[#c4c9ac] hover:text-[#eaddff]'
+                    }`}
+                  >
+                    <Calendar className="w-5 h-5" />
+                    <span className="text-[10px] font-medium">Calendar</span>
+                  </button>
 
-              <button
-                onClick={() => setCurrentTab('gemini')}
-                className={`flex flex-col items-center gap-1 py-1 px-2 rounded-xl transition-all ${
-                  currentTab === 'gemini' ? 'text-[#c3f400] font-bold' : 'text-[#c4c9ac] hover:text-[#eaddff]'
-                }`}
-              >
-                <Sparkles className="w-5 h-5 text-[#c3f400]" />
-                <span className="text-[10px] font-medium text-[#c3f400]">Gemini</span>
-              </button>
+                  <button
+                    onClick={() => handleSelectTab('gemini')}
+                    className={`flex flex-col items-center gap-1 py-1 px-2 rounded-xl transition-all ${
+                      activeTab === 'gemini' ? 'text-[#c3f400] font-bold' : 'text-[#c4c9ac] hover:text-[#eaddff]'
+                    }`}
+                  >
+                    <Sparkles className="w-5 h-5 text-[#c3f400]" />
+                    <span className="text-[10px] font-medium text-[#c3f400]">Gemini</span>
+                  </button>
 
-              <button
-                onClick={() => setCurrentTab('terminales')}
-                className={`flex flex-col items-center gap-1 py-1 px-2 rounded-xl transition-all ${
-                  currentTab === 'terminales' ? 'text-[#c3f400] font-bold' : 'text-[#c4c9ac] hover:text-[#eaddff]'
-                }`}
-              >
-                <Server className="w-5 h-5" />
-                <span className="text-[10px] font-medium">Edge</span>
-              </button>
+                  <button
+                    onClick={() => handleSelectTab('terminales')}
+                    className={`flex flex-col items-center gap-1 py-1 px-2 rounded-xl transition-all ${
+                      activeTab === 'terminales' ? 'text-[#c3f400] font-bold' : 'text-[#c4c9ac] hover:text-[#eaddff]'
+                    }`}
+                  >
+                    <Server className="w-5 h-5" />
+                    <span className="text-[10px] font-medium">Edge</span>
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    onClick={() => handleSelectTab('miembros')}
+                    className={`flex flex-col items-center gap-1 py-1 px-4 rounded-xl transition-all ${
+                      activeTab === 'miembros' ? 'text-[#c3f400] font-bold' : 'text-[#c4c9ac] hover:text-[#eaddff]'
+                    }`}
+                  >
+                    <Users className="w-5 h-5" />
+                    <span className="text-[10px] font-medium">Socios</span>
+                  </button>
+
+                  <button
+                    onClick={() => handleSelectTab('suscripciones')}
+                    className={`flex flex-col items-center gap-1 py-1 px-4 rounded-xl transition-all ${
+                      activeTab === 'suscripciones' ? 'text-[#c3f400] font-bold' : 'text-[#c4c9ac] hover:text-[#eaddff]'
+                    }`}
+                  >
+                    <CreditCard className="w-5 h-5" />
+                    <span className="text-[10px] font-medium">Membresías</span>
+                  </button>
+                </>
+              )}
             </nav>
           </div>
         </div>
@@ -546,8 +709,10 @@ export default function App() {
         <div className="flex w-full min-h-screen bg-[#1a0046]">
           {/* Sidebar */}
           <Sidebar
-            currentTab={currentTab}
-            onSelectTab={(tab) => setCurrentTab(tab)}
+            currentTab={activeTab}
+            onSelectTab={handleSelectTab}
+            systemUser={systemUser}
+            onSystemLogout={handleSystemLogout}
             isOpenMobile={isMobileMenuOpen}
             onCloseMobile={() => setIsMobileMenuOpen(false)}
           />
@@ -560,21 +725,50 @@ export default function App() {
               searchQuery={searchQuery}
               onSearchChange={setSearchQuery}
               onQuickNewMember={() => setShowNewMemberModal(true)}
-              onQuickInvoice={() => setShowReceiptModal(true)}
+              onQuickInvoice={() => isSuperAdmin && setShowReceiptModal(true)}
               onToggleMobilePreview={() => setIsMobileExecutivePreview(!isMobileExecutivePreview)}
               isMobileExecutivePreview={isMobileExecutivePreview}
+              systemUser={systemUser}
+              onSystemLogout={handleSystemLogout}
+              onOpenUsersManagement={() => handleSelectTab('usuarios')}
               user={user}
               onLogin={handleGoogleLogin}
               onLogout={handleLogout}
-              onOpenMigrationModal={() => setShowMigrationModal(true)}
+              onOpenMigrationModal={() => isSuperAdmin && setShowMigrationModal(true)}
               isSyncing={isSyncing}
               alerts={alerts}
             />
 
             {/* Viewport Content */}
             <main className="flex-1 p-4 sm:p-6 md:p-8 max-w-7xl w-full mx-auto pb-24">
-              {/* Executive System & Edge Connector Sync Banner */}
-              {!user ? (
+              {/* Super Admin Initial Credentials Security Banner */}
+              {isSuperAdmin && systemUser.mustChangeCredentials && activeTab !== 'usuarios' && (
+                <div className="mb-6 p-4 sm:p-5 rounded-3xl bg-[#24005b] border border-[#FFAB00]/60 shadow-xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+                  <div className="flex items-start sm:items-center gap-3.5">
+                    <div className="w-11 h-11 rounded-2xl bg-[#FFAB00]/15 text-[#FFAB00] flex items-center justify-center shrink-0 border border-[#FFAB00]/40">
+                      <AlertTriangle className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <p className="font-headline text-sm text-white">
+                        Actualiza las credenciales iniciales del Super Administrador
+                      </p>
+                      <p className="text-xs text-[#c4c9ac] mt-1 leading-relaxed">
+                        Sigues usando el acceso inicial (<span className="font-mono text-[#c3f400]">admin / admin</span>). Cambia tu usuario y contraseña ahora y crea perfiles para tu equipo.
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    onClick={() => handleSelectTab('usuarios')}
+                    className="px-4 py-2.5 rounded-full bg-[#c3f400] hover:bg-[#abd600] text-[#161e00] font-bold text-xs flex items-center gap-2 shrink-0 shadow-[0_0_15px_rgba(195,244,0,0.25)] transition-all"
+                  >
+                    <KeyRound className="w-3.5 h-3.5" />
+                    <span>Cambiar Credenciales</span>
+                  </button>
+                </div>
+              )}
+
+              {/* Executive System & Edge Connector Sync Banner (Super Admin only) */}
+              {isSuperAdmin && (!user ? (
                 !isBannerDismissed && (
                   <div className="mb-6 p-4 sm:p-5 rounded-3xl bg-gradient-to-r from-[#24005b] to-[#290065] border border-[#35007f] shadow-xl flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4 relative group">
                     <div className="flex items-start sm:items-center gap-3.5 pr-8 lg:pr-0">
@@ -640,7 +834,7 @@ export default function App() {
                     </button>
                   </div>
                 </div>
-              )}
+              ))}
 
               {/* View Rendering */}
               {renderCurrentView()}
@@ -649,10 +843,10 @@ export default function App() {
         </div>
       )}
 
-      {/* Floating Gemini Agent Quick Access Button */}
-      {currentTab !== 'gemini' && (
+      {/* Floating Gemini Agent Quick Access Button (Super Admin only) */}
+      {isSuperAdmin && activeTab !== 'gemini' && (
         <button
-          onClick={() => setCurrentTab('gemini')}
+          onClick={() => handleSelectTab('gemini')}
           className="fixed bottom-6 right-6 z-40 bg-[#c3f400] hover:bg-[#abd600] text-[#161e00] p-3.5 sm:px-5 sm:py-3.5 rounded-full shadow-[0_0_25px_rgba(195,244,0,0.4)] flex items-center gap-2.5 font-bold text-xs transition-all hover:scale-105 active:scale-95 group"
           title="Abrir Agente Organizador Gemini"
         >
@@ -749,8 +943,8 @@ export default function App() {
         </div>
       )}
 
-      {/* Modal: Facturación / Comprobante */}
-      {showReceiptModal && (
+      {/* Modal: Facturación / Comprobante (Super Admin only) */}
+      {isSuperAdmin && showReceiptModal && (
         <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4">
           <div className="bg-[#290065] border border-[#35007f] rounded-[2.5rem] p-6 md:p-8 max-w-md w-full shadow-2xl animate-in zoom-in-95 duration-200">
             <div className="flex justify-between items-start mb-5">
@@ -781,11 +975,18 @@ export default function App() {
               </div>
             ) : (
               <form onSubmit={handleCreateReceipt} className="space-y-4 text-xs font-body">
+                {receiptError && (
+                  <p className="text-xs text-[#ffb4ab] bg-[#690005]/40 border border-[#ffb4ab]/30 rounded-xl px-3 py-2">
+                    {receiptError}
+                  </p>
+                )}
+
                 <div>
                   <label className="text-[#c4c9ac] font-semibold block mb-1 uppercase tracking-wider text-[10px]">Identificador de Socio o Nombre</label>
                   <input
                     type="text"
                     required
+                    maxLength={100}
                     value={receiptMemberId}
                     onChange={(e) => setReceiptMemberId(e.target.value)}
                     className="w-full bg-[#140039] border border-[#35007f] rounded-2xl p-3 text-white focus:border-[#c3f400] outline-none"
@@ -797,6 +998,9 @@ export default function App() {
                   <input
                     type="number"
                     required
+                    min="1"
+                    max="1000000"
+                    step="0.01"
                     value={receiptAmount}
                     onChange={(e) => setReceiptAmount(e.target.value)}
                     className="w-full bg-[#140039] border border-[#35007f] rounded-2xl p-3 text-white focus:border-[#c3f400] outline-none text-base font-mono font-bold"
@@ -838,17 +1042,19 @@ export default function App() {
         </div>
       )}
 
-      {/* Modal: Centro de Base de Datos Cloud Firestore */}
-      <CloudMigrationModal
-        isOpen={showMigrationModal}
-        onClose={() => setShowMigrationModal(false)}
-        user={user}
-        onLogin={handleGoogleLogin}
-        onMigrationComplete={() => {
-          setHasFirestoreData(true);
-        }}
-        isCloudConnected={isCloudConnected}
-      />
+      {/* Modal: Centro de Base de Datos PostgreSQL & LAN (Super Admin only) */}
+      {isSuperAdmin && (
+        <CloudMigrationModal
+          isOpen={showMigrationModal}
+          onClose={() => setShowMigrationModal(false)}
+          user={user}
+          onLogin={handleGoogleLogin}
+          onMigrationComplete={() => {
+            setHasFirestoreData(true);
+          }}
+          isCloudConnected={isCloudConnected}
+        />
+      )}
 
       {/* Floating System Notification Toast */}
       {cloudNotification && (

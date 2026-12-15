@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { 
   Users, 
   TrendingUp, 
@@ -17,14 +17,17 @@ import {
   ChevronLeft,
   ChevronRight,
   ShieldCheck,
-  UserCheck
+  UserCheck,
+  Trash2
 } from 'lucide-react';
 import { Member } from '../types';
+import { downloadSafeCsv, sanitizeHttpsUrl } from '../lib/security';
 
 interface MembersViewProps {
   members: Member[];
   onOpenNewMember: () => void;
   onUpdateMemberStatus: (id: string, newStatus: 'Activo' | 'Suspendido') => void;
+  onDeleteMember?: (id: string) => void;
   searchQuery?: string;
 }
 
@@ -32,6 +35,7 @@ export const MembersView: React.FC<MembersViewProps> = ({
   members,
   onOpenNewMember,
   onUpdateMemberStatus,
+  onDeleteMember,
   searchQuery = '',
 }) => {
   const [localSearch, setLocalSearch] = useState(searchQuery);
@@ -39,11 +43,17 @@ export const MembersView: React.FC<MembersViewProps> = ({
   const [bioFilter, setBioFilter] = useState<'Todos' | 'Registrada' | 'Pendiente'>('Todos');
   const [viewLayout, setViewLayout] = useState<'table' | 'grid'>('table');
   const [currentPage, setCurrentPage] = useState(1);
+  const [memberToDelete, setMemberToDelete] = useState<Member | null>(null);
   const pageSize = 12;
+
+  useEffect(() => {
+    setLocalSearch(searchQuery);
+    setCurrentPage(1);
+  }, [searchQuery]);
 
   // Filter members
   const filteredMembers = useMemo(() => {
-    const q = (localSearch || searchQuery).toLowerCase().trim();
+    const q = localSearch.toLowerCase().trim();
     return members.filter((m) => {
       const matchesSearch = !q || 
         m.name.toLowerCase().includes(q) || 
@@ -55,14 +65,15 @@ export const MembersView: React.FC<MembersViewProps> = ({
 
       return matchesSearch && matchesStatus && matchesBio;
     });
-  }, [members, localSearch, searchQuery, statusFilter, bioFilter]);
+  }, [members, localSearch, statusFilter, bioFilter]);
 
   // Paginated view
   const totalPages = Math.max(1, Math.ceil(filteredMembers.length / pageSize));
+  const safePage = Math.min(currentPage, totalPages);
   const paginatedMembers = useMemo(() => {
-    const start = (currentPage - 1) * pageSize;
+    const start = (safePage - 1) * pageSize;
     return filteredMembers.slice(start, start + pageSize);
-  }, [filteredMembers, currentPage, pageSize]);
+  }, [filteredMembers, safePage, pageSize]);
 
   // Dynamic KPIs computed from real members
   const totalActive = members.filter(m => m.status === 'Activo').length;
@@ -73,19 +84,21 @@ export const MembersView: React.FC<MembersViewProps> = ({
   const totalSuspended = members.filter(m => m.status === 'Suspendido').length;
 
   const handleExportCSV = () => {
-    const headers = "ID,Nombre,Email,Plan,Renovación,Biometría,Último Acceso,Ubicación,Estado\n";
-    const rows = filteredMembers.map(m => 
-      `"${m.id}","${m.name}","${m.email}","${m.plan}","${m.renewalDate}","${m.bioStatus}","${m.lastAccess}","${m.location}","${m.status}"`
-    ).join("\n");
-
-    const blob = new Blob([headers + rows], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.setAttribute("download", `directorio_miembros_gymflow_${new Date().toISOString().split('T')[0]}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+    downloadSafeCsv(
+      `directorio_miembros_gymflow_${new Date().toISOString().split('T')[0]}.csv`,
+      ['ID', 'Nombre', 'Email', 'Plan', 'Renovación', 'Biometría', 'Último Acceso', 'Ubicación', 'Estado'],
+      filteredMembers.map(m => [
+        m.id,
+        m.name,
+        m.email,
+        m.plan,
+        m.renewalDate,
+        m.bioStatus,
+        m.lastAccess,
+        m.location,
+        m.status
+      ])
+    );
   };
 
   return (
@@ -323,15 +336,16 @@ export const MembersView: React.FC<MembersViewProps> = ({
                     <td className="py-4 px-6 font-mono text-xs text-[#c4c9ac] font-semibold">{m.id}</td>
                     <td className="py-4 px-6">
                       <div className="flex items-center gap-3.5">
-                        {m.avatar ? (
+                        {sanitizeHttpsUrl(m.avatar) ? (
                           <img
-                            src={m.avatar}
+                            src={sanitizeHttpsUrl(m.avatar) || ''}
                             alt={m.name}
+                            referrerPolicy="no-referrer"
                             className="w-10 h-10 rounded-full object-cover border border-[#42009b] shrink-0"
                           />
                         ) : (
                           <div className="w-10 h-10 rounded-full bg-[#35007f] flex items-center justify-center text-white font-bold text-sm shrink-0 border border-[#42009b]">
-                            {m.name.charAt(0)}
+                            {(m.name || '?').charAt(0)}
                           </div>
                         )}
                         <div>
@@ -397,6 +411,16 @@ export const MembersView: React.FC<MembersViewProps> = ({
                             <RotateCcw className="w-4 h-4" />
                           </button>
                         )}
+                        {onDeleteMember && (
+                          <button
+                            onClick={() => setMemberToDelete(m)}
+                            className="p-2 rounded-full bg-[#140039] hover:bg-[#FF1744]/20 text-[#c4c9ac] hover:text-[#ffb4ab] transition-colors border border-[#35007f]"
+                            title="Quitar miembro del gimnasio"
+                            aria-label={`Quitar a ${m.name}`}
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -444,15 +468,16 @@ export const MembersView: React.FC<MembersViewProps> = ({
               <div>
                 <div className="flex justify-between items-start mb-4">
                   <div className="flex items-center gap-3">
-                    {m.avatar ? (
+                    {sanitizeHttpsUrl(m.avatar) ? (
                       <img
-                        src={m.avatar}
+                        src={sanitizeHttpsUrl(m.avatar) || ''}
                         alt={m.name}
+                        referrerPolicy="no-referrer"
                         className="w-12 h-12 rounded-full object-cover border border-[#42009b]"
                       />
                     ) : (
                       <div className="w-12 h-12 rounded-full bg-[#35007f] flex items-center justify-center text-white font-bold text-base border border-[#42009b]">
-                        {m.name.charAt(0)}
+                        {(m.name || '?').charAt(0)}
                       </div>
                     )}
                     <div>
@@ -499,9 +524,50 @@ export const MembersView: React.FC<MembersViewProps> = ({
                 >
                   {m.status === 'Activo' ? 'Suspender' : 'Reactivar'}
                 </button>
+                {onDeleteMember && (
+                  <button
+                    onClick={() => setMemberToDelete(m)}
+                    className="p-2 rounded-full bg-[#140039] hover:bg-[#FF1744]/20 text-[#c4c9ac] hover:text-[#ffb4ab] transition-colors border border-[#35007f]"
+                    title="Quitar miembro del gimnasio"
+                    aria-label={`Quitar a ${m.name}`}
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                )}
               </div>
             </div>
           ))}
+        </div>
+      )}
+
+      {/* Modal: Confirmar baja de socio */}
+      {memberToDelete && onDeleteMember && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4">
+          <div className="bg-[#290065] border border-[#ffb4ab]/40 rounded-[2rem] p-6 md:p-7 max-w-md w-full shadow-2xl animate-in zoom-in-95 duration-200">
+            <h3 className="font-headline text-lg text-white mb-2">¿Quitar socio del gimnasio?</h3>
+            <p className="text-xs text-[#c4c9ac] leading-relaxed mb-6">
+              Se eliminará a <strong className="text-white">{memberToDelete.name}</strong> (<span className="font-mono text-[#c3f400]">{memberToDelete.id}</span>) del padrón de miembros y se revocará su acceso biométrico.
+            </p>
+            <div className="flex items-center justify-end gap-3">
+              <button
+                type="button"
+                onClick={() => setMemberToDelete(null)}
+                className="px-5 py-2.5 rounded-full bg-[#140039] hover:bg-[#35007f] text-[#eaddff] text-xs font-medium transition-colors"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onDeleteMember(memberToDelete.id);
+                  setMemberToDelete(null);
+                }}
+                className="px-5 py-2.5 rounded-full bg-[#FF1744] hover:bg-[#d50000] text-white text-xs font-bold transition-colors"
+              >
+                Quitar Socio
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

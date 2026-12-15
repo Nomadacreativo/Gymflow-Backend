@@ -1,9 +1,14 @@
 import { createServerClient, parseCookieHeader, serializeCookieHeader } from '@supabase/ssr'
+import type { SupabaseClient } from '@supabase/supabase-js'
 
-export function createClient(request: Request) {
+export function createClient(request: Request): { supabase: SupabaseClient | null; headers: Headers } {
   const headers = new Headers()
-  const supabaseUrl = process.env.VITE_SUPABASE_URL || 'https://igcmvzwwowdrvbujjvmk.supabase.co'
-  const supabasePublishableKey = process.env.VITE_SUPABASE_PUBLISHABLE_KEY || 'sb_publishable_GxavaevJYilJMev9n_kS-w_Q1zP01ps'
+  const supabaseUrl = process.env.VITE_SUPABASE_URL?.trim() || ''
+  const supabasePublishableKey = process.env.VITE_SUPABASE_PUBLISHABLE_KEY?.trim() || ''
+
+  if (!supabaseUrl || !supabasePublishableKey) {
+    return { supabase: null, headers }
+  }
 
   const supabase = createServerClient(
     supabaseUrl,
@@ -18,7 +23,16 @@ export function createClient(request: Request) {
         },
         setAll(cookiesToSet) {
           cookiesToSet.forEach(({ name, value, options }) =>
-            headers.append('Set-Cookie', serializeCookieHeader(name, value, options))
+            headers.append(
+              'Set-Cookie',
+              serializeCookieHeader(name, value, {
+                path: '/',
+                httpOnly: true,
+                secure: true,
+                sameSite: 'none',
+                ...options,
+              })
+            )
           )
         },
       },
