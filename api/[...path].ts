@@ -4,7 +4,7 @@ let appPromise: Promise<any> | undefined;
 
 export default async function handler(req: any, res: any) {
   try {
-    appPromise ??= import('../server').then((module) => module.createApp());
+    appPromise ??= import('../server.ts').then((module) => module.createApp());
     const app = await appPromise;
     return app(req, res);
   } catch (error) {
