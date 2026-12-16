@@ -1,5 +1,6 @@
 import express, { type Request, type Response, type NextFunction } from 'express';
 import { createClient } from '@supabase/supabase-js';
+import path from 'path';
 import { GoogleGenAI } from '@google/genai';
 import crypto from 'crypto';
 const GEMINI_MODEL = 'gemini-4-hydrogen';
@@ -107,7 +108,7 @@ function createInitialSuperAdmin(): StoredUser {
   };
 }
 
-let authDatabase: ReturnType<typeof createClient> | null = null;
+let authDatabase: any = null;
 let usersStore: StoredUser[] = [];
 
 async function loadUsersStore(): Promise<StoredUser[]> {
@@ -120,18 +121,17 @@ async function loadUsersStore(): Promise<StoredUser[]> {
 
   if (error) throw new Error(`Could not read Gymflow auth store: ${error.message}`);
 
-  const valid = Array.isArray(data?.users)
-    ? data.users.filter((u: any): u is StoredUser =>
-        Boolean(
-          u &&
-          typeof u.id === 'string' &&
-          typeof u.username === 'string' &&
-          typeof u.passwordHash === 'string' &&
-          typeof u.salt === 'string' &&
-          ALLOWED_ROLES.has(u.role)
-        )
-      )
-    : [];
+  const rawUsers: any[] = data && Array.isArray(data.users) ? data.users : [];
+  const valid = rawUsers.filter((u: any): u is StoredUser =>
+    Boolean(
+      u &&
+      typeof u.id === 'string' &&
+      typeof u.username === 'string' &&
+      typeof u.passwordHash === 'string' &&
+      typeof u.salt === 'string' &&
+      ALLOWED_ROLES.has(u.role)
+    )
+  );
 
   if (valid.some((u) => u.role === 'superadmin' && u.active)) return valid;
 
@@ -1052,9 +1052,9 @@ export class ErrorOverlay extends HTMLElement {}
 
     app.use(vite.middlewares);
   } else {
-    app.use(express.static(path.resolve(__dirname, 'dist')));
+    app.use(express.static(path.resolve(process.cwd(), 'dist')));
     app.get('*', (_req, res) => {
-      res.sendFile(path.resolve(__dirname, 'dist', 'index.html'));
+      res.sendFile(path.resolve(process.cwd(), 'dist', 'index.html'));
     });
   }
 
