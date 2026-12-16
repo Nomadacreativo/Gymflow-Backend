@@ -29,6 +29,12 @@ interface DashboardViewProps {
   plans?: PlanItem[];
   terminals?: TerminalDevice[];
   onDismissAlert?: (id: string) => void;
+  memberStats?: {
+    total: number;
+    active: number;
+    suspended: number;
+    bioPending: number;
+  } | null;
 }
 
 // Single Source of Truth: Capacidad máxima unificada de la sede
@@ -42,14 +48,18 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   members = [],
   plans = [],
   terminals = [],
+  memberStats = null,
 }) => {
   const [chartPeriod, setChartPeriod] = useState<'Mensual' | 'Trimestral'>('Mensual');
   const [edgeRestarting, setEdgeRestarting] = useState(false);
 
-  // Cálculo de métricas reales a partir de socios, planes y terminales registrados
+  // Cálculo de métricas reales a partir de agregados del servidor y socios cargados
   const activeMembersList = members.filter((m) => m.status === 'Activo');
-  const displayActiveMembers = activeMembersList.length;
-  const displaySuspendedMembers = members.filter((m) => m.status === 'Suspendido').length;
+  const displayTotalMembers = memberStats ? memberStats.total : members.length;
+  const displayActiveMembers = memberStats ? memberStats.active : activeMembersList.length;
+  const displaySuspendedMembers = memberStats
+    ? memberStats.suspended
+    : members.filter((m) => m.status === 'Suspendido').length;
 
   const normalizeMonthlyPrice = (planName?: string): number => {
     const safePlanName = typeof planName === 'string' ? planName.toLowerCase() : '';
@@ -80,7 +90,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const estimatedExpenses = Math.round(periodRevenue * 0.4);
   const mrrTrend = hasRevenueData ? 'Activo' : '0%';
   const displayChurnRate =
-    members.length > 0 ? ((displaySuspendedMembers / members.length) * 100).toFixed(1) : '0.0';
+    displayTotalMembers > 0 ? ((displaySuspendedMembers / displayTotalMembers) * 100).toFixed(1) : '0.0';
   const displayOccupancyCount = Math.min(
     MAX_GYM_CAPACITY,
     activeMembersList.filter((m) => (m.lastAccess || '').toLowerCase().includes('hoy')).length
@@ -113,7 +123,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
         <div className="flex items-center gap-2 bg-[#240E4B] px-4 py-2 rounded-full border border-[#35007f] text-xs font-mono text-[#eaddff]">
           <span className="w-2 h-2 rounded-full bg-[#00E676]" />
-          <span>Datos en vivo • {members.length} {members.length === 1 ? 'socio' : 'socios'}</span>
+          <span>Datos en vivo • {displayTotalMembers} {displayTotalMembers === 1 ? 'socio' : 'socios'}</span>
         </div>
       </div>
 

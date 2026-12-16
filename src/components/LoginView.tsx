@@ -17,7 +17,7 @@ import {
   loginWithCredentials,
   loginWithGoogleIdToken
 } from '../lib/authService';
-import { loginWithGoogle, logoutUser } from '../lib/firestoreService';
+import { formatGoogleAuthError, loginWithGoogle, logoutUser } from '../lib/firestoreService';
 import gymflowIcon from '../assets/images/gymflow_app_icon_1788414825210.jpg';
 
 interface LoginViewProps {
@@ -87,21 +87,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
         throw backendErr;
       }
     } catch (err: unknown) {
-      const code =
-        typeof err === 'object' && err !== null && 'code' in err
-          ? String((err as { code?: unknown }).code || '')
-          : '';
-      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
-        setErrorMessage('Se cerró la ventana de acceso de Google antes de completar el inicio de sesión.');
-      } else if (code === 'auth/popup-blocked') {
-        setErrorMessage('El navegador bloqueó la ventana emergente de Google. Permite ventanas emergentes e intenta de nuevo.');
-      } else {
-        setErrorMessage(
-          err instanceof Error && err.message
-            ? err.message
-            : 'No se pudo iniciar sesión con Google. Intenta nuevamente.'
-        );
-      }
+      setErrorMessage(formatGoogleAuthError(err));
     } finally {
       setIsGoogleLoading(false);
     }

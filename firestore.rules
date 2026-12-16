@@ -8,7 +8,7 @@ service cloud.firestore {
     }
 
     // ==========================================
-    // CORE AUTHENTICATION & RBAC HELPERS
+    // CORE AUTHENTICATION & OWNERSHIP HELPERS
     // ==========================================
 
     function isSignedIn() {
@@ -18,43 +18,6 @@ service cloud.firestore {
     function hasVerifiedEmail() {
       return isSignedIn() && request.auth.token.email_verified == true;
     }
-
-    function isBootstrapSuperAdmin() {
-      return hasVerifiedEmail() && request.auth.token.email == 'inoxone.art@gmail.com';
-    }
-
-    function adminDocPath() {
-      return /databases/$(database)/documents/admins/$(request.auth.uid);
-    }
-
-    function hasActiveAdminRecord() {
-      return hasVerifiedEmail()
-        && exists(adminDocPath())
-        && (!('active' in get(adminDocPath()).data) || get(adminDocPath()).data.active == true);
-    }
-
-    function hasAdminRole(allowedRoles) {
-      return hasActiveAdminRecord() && (
-        ('role' in get(adminDocPath()).data && get(adminDocPath()).data.role in allowedRoles) ||
-        (!('role' in get(adminDocPath()).data) && ('admin' in allowedRoles))
-      );
-    }
-
-    function isSuperAdmin() {
-      return isBootstrapSuperAdmin() || hasAdminRole(['superadmin']);
-    }
-
-    function isAdmin() {
-      return isBootstrapSuperAdmin() || hasAdminRole(['superadmin', 'admin']);
-    }
-
-    function hasStaffAccess() {
-      return isBootstrapSuperAdmin() || hasAdminRole(['superadmin', 'admin', 'user']);
-    }
-
-    // ==========================================
-    // PAYLOAD & PATH VALIDATION PRIMITIVES
-    // ==========================================
 
     function incoming() {
       return request.resource.data;
@@ -67,6 +30,23 @@ service cloud.firestore {
     function affectedKeys() {
       return incoming().diff(existing()).affectedKeys();
     }
+
+    function isOwner(data) {
+      return ('ownerUid' in data)
+        && data.ownerUid is string
+        && data.ownerUid.size() > 0
+        && data.ownerUid.size() <= 128
+        && data.ownerUid == request.auth.uid;
+    }
+
+    function isImmutableOwnership() {
+      return incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt;
+    }
+
+    // ==========================================
+    // PAYLOAD & PATH VALIDATION PRIMITIVES
+    // ==========================================
 
     function isValidId(id) {
       return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
@@ -116,10 +96,11 @@ service cloud.firestore {
     // ==========================================
 
     function isValidAdminProfile(data) {
-      return data.keys().hasAll(['role', 'active', 'email'])
+      return data.keys().hasAll(['ownerUid', 'role', 'active', 'email'])
         && data.keys().hasOnly([
-          'role', 'active', 'email', 'username', 'displayName', 'updatedAt'
+          'ownerUid', 'role', 'active', 'email', 'username', 'displayName', 'updatedAt'
         ])
+        && isOwner(data)
         && (data.role in ['superadmin', 'admin', 'user'])
         && (data.active is bool)
         && isRequiredEmail(data, 'email', 100)
@@ -130,13 +111,14 @@ service cloud.firestore {
 
     function isValidSystemUser(data) {
       return data.keys().hasAll([
-          'id', 'username', 'displayName', 'role', 'active', 'passwordHash', 'salt', 'createdAt'
+          'id', 'ownerUid', 'username', 'displayName', 'role', 'active', 'passwordHash', 'salt', 'createdAt'
         ])
         && data.keys().hasOnly([
-          'id', 'username', 'displayName', 'email', 'role', 'active',
+          'id', 'ownerUid', 'username', 'displayName', 'email', 'role', 'active',
           'mustChangeCredentials', 'passwordHash', 'salt', 'createdAt', 'updatedAt'
         ])
         && isRequiredString(data, 'id', 64)
+        && isOwner(data)
         && isRequiredString(data, 'username', 40)
         && isRequiredString(data, 'displayName', 80)
         && isOptionalEmail(data, 'email', 100)
@@ -150,12 +132,14 @@ service cloud.firestore {
     }
 
     function isValidMember(data) {
-      return data.keys().hasAll(['name', 'email', 'plan', 'status'])
+      return data.keys().hasAll(['ownerUid', 'createdAt', 'name', 'email', 'plan', 'status'])
         && data.keys().hasOnly([
-          'id', 'name', 'email', 'avatar', 'plan', 'renewalDate',
-          'bioStatus', 'lastAccess', 'location', 'status', 'phone'
+          'id', 'ownerUid', 'createdAt', 'name', 'email', 'avatar', 'plan',
+          'renewalDate', 'bioStatus', 'lastAccess', 'location', 'status', 'phone'
         ])
         && isOptionalString(data, 'id', 50)
+        && isOwner(data)
+        && isRequiredString(data, 'createdAt', 50)
         && isRequiredString(data, 'name', 100)
         && isRequiredEmail(data, 'email', 100)
         && isOptionalHttpsUrl(data, 'avatar', 1000)
@@ -169,12 +153,16 @@ service cloud.firestore {
     }
 
     function isValidAccessEvent(data) {
-      return data.keys().hasAll(['time', 'memberName', 'memberId', 'terminal', 'status', 'detail'])
+      return data.keys().hasAll([
+          'ownerUid', 'createdAt', 'time', 'memberName', 'memberId', 'terminal', 'status', 'detail'
+        ])
         && data.keys().hasOnly([
-          'id', 'time', 'memberName', 'memberId', 'avatar',
-          'terminal', 'status', 'detail', 'isNew'
+          'id', 'ownerUid', 'createdAt', 'time', 'memberName', 'memberId',
+          'avatar', 'terminal', 'status', 'detail', 'isNew'
         ])
         && isOptionalString(data, 'id', 64)
+        && isOwner(data)
+        && isRequiredString(data, 'createdAt', 50)
         && isRequiredString(data, 'time', 20)
         && isRequiredString(data, 'memberName', 100)
         && isRequiredString(data, 'memberId', 50)
@@ -186,13 +174,14 @@ service cloud.firestore {
     }
 
     function isValidPlan(data) {
-      return data.keys().hasAll(['name', 'price', 'period'])
+      return data.keys().hasAll(['ownerUid', 'createdAt', 'name', 'price', 'period'])
         && data.keys().hasOnly([
-          'id', 'name', 'tag', 'isPopular', 'price', 'period',
-          'intervalDescription', 'discountNote', 'benefits',
-          'excludedBenefits', 'activeMembers'
+          'id', 'ownerUid', 'createdAt', 'name', 'tag', 'isPopular', 'price', 'period',
+          'intervalDescription', 'discountNote', 'benefits', 'excludedBenefits', 'activeMembers'
         ])
         && isOptionalString(data, 'id', 64)
+        && isOwner(data)
+        && isRequiredString(data, 'createdAt', 50)
         && isRequiredString(data, 'name', 100)
         && isOptionalString(data, 'tag', 50)
         && (!('isPopular' in data) || data.isPopular is bool)
@@ -206,12 +195,14 @@ service cloud.firestore {
     }
 
     function isValidTerminal(data) {
-      return data.keys().hasAll(['name', 'model', 'zone', 'status'])
+      return data.keys().hasAll(['ownerUid', 'createdAt', 'name', 'model', 'zone', 'status'])
         && data.keys().hasOnly([
-          'id', 'name', 'model', 'zone', 'ip', 'port',
+          'id', 'ownerUid', 'createdAt', 'name', 'model', 'zone', 'ip', 'port',
           'status', 'lastPingMs', 'hmacKey', 'capacity', 'activeUsers'
         ])
         && isOptionalString(data, 'id', 64)
+        && isOwner(data)
+        && isRequiredString(data, 'createdAt', 50)
         && isRequiredString(data, 'name', 100)
         && isRequiredString(data, 'model', 50)
         && isRequiredString(data, 'zone', 100)
@@ -225,13 +216,14 @@ service cloud.firestore {
     }
 
     function isValidInstructor(data) {
-      return data.keys().hasAll(['name', 'specialty', 'email'])
+      return data.keys().hasAll(['ownerUid', 'createdAt', 'name', 'specialty', 'email'])
         && data.keys().hasOnly([
-          'id', 'name', 'specialty', 'rating', 'activeClasses',
-          'attendanceRate', 'bioEnrolled', 'terminalsCount',
-          'schedule', 'email', 'phone', 'avatar'
+          'id', 'ownerUid', 'createdAt', 'name', 'specialty', 'rating', 'activeClasses',
+          'attendanceRate', 'bioEnrolled', 'terminalsCount', 'schedule', 'email', 'phone', 'avatar'
         ])
         && isOptionalString(data, 'id', 64)
+        && isOwner(data)
+        && isRequiredString(data, 'createdAt', 50)
         && isRequiredString(data, 'name', 100)
         && isRequiredString(data, 'specialty', 100)
         && (!('rating' in data) || (data.rating is number && data.rating >= 0 && data.rating <= 5))
@@ -246,12 +238,14 @@ service cloud.firestore {
     }
 
     function isValidAlert(data) {
-      return data.keys().hasAll(['type', 'title', 'description', 'severity', 'timestamp'])
+      return data.keys().hasAll(['ownerUid', 'createdAt', 'type', 'title', 'description', 'severity', 'timestamp'])
         && data.keys().hasOnly([
-          'id', 'type', 'title', 'description',
+          'id', 'ownerUid', 'createdAt', 'type', 'title', 'description',
           'actionText', 'severity', 'timestamp'
         ])
         && isOptionalString(data, 'id', 64)
+        && isOwner(data)
+        && isRequiredString(data, 'createdAt', 50)
         && (data.type in ['payment', 'edge', 'inventory'])
         && isRequiredString(data, 'title', 100)
         && isRequiredString(data, 'description', 500)
@@ -261,128 +255,159 @@ service cloud.firestore {
     }
 
     // ==========================================
-    // COLLECTION ACCESS RULES (DENIAL-OF-WALLET ORDER)
+    // STRICT PER-USER ISOLATION RULES
     // ==========================================
 
-    // Admin roster (Super Admin self-bootstrap registration & audit; non-superadmin writes blocked)
+    // Self-owned admin profile (no cross-user reads, no listing)
     match /admins/{adminId} {
-      allow get: if hasVerifiedEmail() && isValidId(adminId) && (request.auth.uid == adminId || isSuperAdmin());
-      allow list: if hasVerifiedEmail() && isSuperAdmin();
+      allow get: if hasVerifiedEmail() && isValidId(adminId) && adminId == request.auth.uid;
+      allow list: if false;
       allow create: if hasVerifiedEmail()
         && isValidId(adminId)
         && isValidAdminProfile(incoming())
-        && isBootstrapSuperAdmin()
         && adminId == request.auth.uid
-        && incoming().role == 'superadmin'
-        && incoming().active == true
-        && incoming().email == request.auth.token.email;
+        && incoming().email == request.auth.token.email
+        && (
+          incoming().role in ['admin', 'user'] ||
+          (incoming().role == 'superadmin' && request.auth.token.email == 'inoxone.art@gmail.com')
+        );
       allow update: if hasVerifiedEmail()
         && isValidId(adminId)
         && isValidAdminProfile(incoming())
-        && isBootstrapSuperAdmin()
         && adminId == request.auth.uid
-        && incoming().role == 'superadmin'
-        && incoming().active == true
-        && incoming().email == request.auth.token.email
-        && affectedKeys().hasOnly(['role', 'active', 'email', 'username', 'displayName', 'updatedAt']);
+        && (!('ownerUid' in existing()) || incoming().ownerUid == existing().ownerUid)
+        && incoming().email == existing().email
+        && incoming().role == existing().role
+        && affectedKeys().hasOnly(['ownerUid', 'active', 'username', 'displayName', 'updatedAt']);
       allow delete: if false;
     }
 
-    // Registered system users & hashed Super Admin credentials (strictly Super Admin only)
+    // User-owned back-office accounts
     match /systemUsers/{userId} {
-      allow get: if hasVerifiedEmail() && isValidId(userId) && isSuperAdmin();
-      allow list: if hasVerifiedEmail() && isSuperAdmin();
-      allow create: if hasVerifiedEmail() && isValidId(userId) && isValidSystemUser(incoming()) && isSuperAdmin();
-      allow update: if hasVerifiedEmail() && isValidId(userId) && isValidSystemUser(incoming()) && isSuperAdmin() && affectedKeys().hasOnly([
-        'id', 'username', 'displayName', 'email', 'role', 'active',
-        'mustChangeCredentials', 'passwordHash', 'salt', 'createdAt', 'updatedAt'
-      ]);
-      allow delete: if hasVerifiedEmail() && isValidId(userId) && isSuperAdmin();
+      allow get: if hasVerifiedEmail() && isValidId(userId) && isOwner(existing());
+      allow list: if hasVerifiedEmail() && isOwner(existing());
+      allow create: if hasVerifiedEmail() && isValidId(userId) && isValidSystemUser(incoming());
+      allow update: if hasVerifiedEmail()
+        && isValidId(userId)
+        && isValidSystemUser(incoming())
+        && isOwner(existing())
+        && isImmutableOwnership()
+        && affectedKeys().hasOnly([
+          'username', 'displayName', 'email', 'role', 'active',
+          'mustChangeCredentials', 'passwordHash', 'salt', 'updatedAt'
+        ]);
+      allow delete: if hasVerifiedEmail() && isValidId(userId) && isOwner(existing());
     }
 
-    // Connection health check sentinel (single-doc get only)
+    // Connection probe path (always denied; client detects reachability without reading data)
     match /test/{testId} {
-      allow get: if hasVerifiedEmail() && isValidId(testId) && hasStaffAccess();
-      allow list, write: if false;
+      allow read, write: if false;
     }
 
-    // Gym members (PII-protected; staff/admins/superadmins manage roster)
+    // User-owned gym members (PII strictly isolated to ownerUid)
     match /members/{memberId} {
-      allow get: if hasVerifiedEmail() && isValidId(memberId) && hasStaffAccess();
-      allow list: if hasVerifiedEmail() && hasStaffAccess();
-      allow create: if hasVerifiedEmail() && isValidId(memberId) && isValidMember(incoming()) && hasStaffAccess();
-      allow update: if hasVerifiedEmail() && isValidId(memberId) && isValidMember(incoming()) && (
-        (isSuperAdmin() && affectedKeys().hasOnly([
-          'id', 'name', 'email', 'avatar', 'plan', 'renewalDate',
-          'bioStatus', 'lastAccess', 'location', 'status', 'phone'
-        ])) ||
-        (hasStaffAccess() && affectedKeys().hasOnly([
-          'status', 'bioStatus', 'lastAccess', 'plan', 'renewalDate', 'location', 'phone'
-        ]))
-      );
-      allow delete: if hasVerifiedEmail() && isValidId(memberId) && hasStaffAccess();
+      allow get: if hasVerifiedEmail() && isValidId(memberId) && isOwner(existing());
+      allow list: if hasVerifiedEmail() && isOwner(existing());
+      allow create: if hasVerifiedEmail() && isValidId(memberId) && isValidMember(incoming());
+      allow update: if hasVerifiedEmail()
+        && isValidId(memberId)
+        && isValidMember(incoming())
+        && isOwner(existing())
+        && isImmutableOwnership()
+        && (
+          affectedKeys().hasOnly(['status']) ||
+          affectedKeys().hasOnly([
+            'name', 'email', 'avatar', 'plan', 'renewalDate',
+            'bioStatus', 'lastAccess', 'location', 'status', 'phone'
+          ])
+        );
+      allow delete: if hasVerifiedEmail() && isValidId(memberId) && isOwner(existing());
     }
 
-    // Membership plans (staff can read active subscriptions; only Super Admin mutates)
+    // User-owned membership plans
     match /plans/{planId} {
-      allow get: if hasVerifiedEmail() && isValidId(planId) && hasStaffAccess();
-      allow list: if hasVerifiedEmail() && hasStaffAccess();
-      allow create: if hasVerifiedEmail() && isValidId(planId) && isValidPlan(incoming()) && isSuperAdmin();
-      allow update: if hasVerifiedEmail() && isValidId(planId) && isValidPlan(incoming()) && isSuperAdmin() && affectedKeys().hasOnly([
-        'id', 'name', 'tag', 'isPopular', 'price', 'period',
-        'intervalDescription', 'discountNote', 'benefits',
-        'excludedBenefits', 'activeMembers'
-      ]);
-      allow delete: if hasVerifiedEmail() && isValidId(planId) && isSuperAdmin();
+      allow get: if hasVerifiedEmail() && isValidId(planId) && isOwner(existing());
+      allow list: if hasVerifiedEmail() && isOwner(existing());
+      allow create: if hasVerifiedEmail() && isValidId(planId) && isValidPlan(incoming());
+      allow update: if hasVerifiedEmail()
+        && isValidId(planId)
+        && isValidPlan(incoming())
+        && isOwner(existing())
+        && isImmutableOwnership()
+        && affectedKeys().hasOnly([
+          'name', 'tag', 'isPopular', 'price', 'period',
+          'intervalDescription', 'discountNote', 'benefits',
+          'excludedBenefits', 'activeMembers'
+        ]);
+      allow delete: if hasVerifiedEmail() && isValidId(planId) && isOwner(existing());
     }
 
-    // Biometric access audit events (staff can log enrollment events; admins read; Super Admin manages)
+    // User-owned biometric access audit logs
     match /accessEvents/{eventId} {
-      allow get: if hasVerifiedEmail() && isValidId(eventId) && isAdmin();
-      allow list: if hasVerifiedEmail() && isAdmin();
-      allow create: if hasVerifiedEmail() && isValidId(eventId) && isValidAccessEvent(incoming()) && hasStaffAccess();
-      allow update: if hasVerifiedEmail() && isValidId(eventId) && isValidAccessEvent(incoming()) && isSuperAdmin() && affectedKeys().hasOnly([
-        'id', 'time', 'memberName', 'memberId', 'avatar',
-        'terminal', 'status', 'detail', 'isNew'
-      ]);
-      allow delete: if hasVerifiedEmail() && isValidId(eventId) && isSuperAdmin();
+      allow get: if hasVerifiedEmail() && isValidId(eventId) && isOwner(existing());
+      allow list: if hasVerifiedEmail() && isOwner(existing());
+      allow create: if hasVerifiedEmail() && isValidId(eventId) && isValidAccessEvent(incoming());
+      allow update: if hasVerifiedEmail()
+        && isValidId(eventId)
+        && isValidAccessEvent(incoming())
+        && isOwner(existing())
+        && isImmutableOwnership()
+        && affectedKeys().hasOnly(['isNew']);
+      allow delete: if hasVerifiedEmail() && isValidId(eventId) && isOwner(existing());
     }
 
-    // Edge Connector ZKTeco terminals (admins read; only Super Admin mutates)
+    // User-owned ZKTeco terminals
     match /terminals/{terminalId} {
-      allow get: if hasVerifiedEmail() && isValidId(terminalId) && isAdmin();
-      allow list: if hasVerifiedEmail() && isAdmin();
-      allow create: if hasVerifiedEmail() && isValidId(terminalId) && isValidTerminal(incoming()) && isSuperAdmin();
-      allow update: if hasVerifiedEmail() && isValidId(terminalId) && isValidTerminal(incoming()) && isSuperAdmin() && affectedKeys().hasOnly([
-        'id', 'name', 'model', 'zone', 'ip', 'port',
-        'status', 'lastPingMs', 'hmacKey', 'capacity', 'activeUsers'
-      ]);
-      allow delete: if hasVerifiedEmail() && isValidId(terminalId) && isSuperAdmin();
+      allow get: if hasVerifiedEmail() && isValidId(terminalId) && isOwner(existing());
+      allow list: if hasVerifiedEmail() && isOwner(existing());
+      allow create: if hasVerifiedEmail() && isValidId(terminalId) && isValidTerminal(incoming());
+      allow update: if hasVerifiedEmail()
+        && isValidId(terminalId)
+        && isValidTerminal(incoming())
+        && isOwner(existing())
+        && isImmutableOwnership()
+        && (
+          affectedKeys().hasOnly(['status', 'lastPingMs']) ||
+          affectedKeys().hasOnly([
+            'name', 'model', 'zone', 'ip', 'port',
+            'status', 'lastPingMs', 'hmacKey', 'capacity', 'activeUsers'
+          ])
+        );
+      allow delete: if hasVerifiedEmail() && isValidId(terminalId) && isOwner(existing());
     }
 
-    // Instructors & coaches (admins read; only Super Admin mutates)
+    // User-owned instructors
     match /instructors/{instructorId} {
-      allow get: if hasVerifiedEmail() && isValidId(instructorId) && isAdmin();
-      allow list: if hasVerifiedEmail() && isAdmin();
-      allow create: if hasVerifiedEmail() && isValidId(instructorId) && isValidInstructor(incoming()) && isSuperAdmin();
-      allow update: if hasVerifiedEmail() && isValidId(instructorId) && isValidInstructor(incoming()) && isSuperAdmin() && affectedKeys().hasOnly([
-        'id', 'name', 'specialty', 'rating', 'activeClasses',
-        'attendanceRate', 'bioEnrolled', 'terminalsCount',
-        'schedule', 'email', 'phone', 'avatar'
-      ]);
-      allow delete: if hasVerifiedEmail() && isValidId(instructorId) && isSuperAdmin();
+      allow get: if hasVerifiedEmail() && isValidId(instructorId) && isOwner(existing());
+      allow list: if hasVerifiedEmail() && isOwner(existing());
+      allow create: if hasVerifiedEmail() && isValidId(instructorId) && isValidInstructor(incoming());
+      allow update: if hasVerifiedEmail()
+        && isValidId(instructorId)
+        && isValidInstructor(incoming())
+        && isOwner(existing())
+        && isImmutableOwnership()
+        && affectedKeys().hasOnly([
+          'name', 'specialty', 'rating', 'activeClasses',
+          'attendanceRate', 'bioEnrolled', 'terminalsCount',
+          'schedule', 'email', 'phone', 'avatar'
+        ]);
+      allow delete: if hasVerifiedEmail() && isValidId(instructorId) && isOwner(existing());
     }
 
-    // System alerts (admins read; only Super Admin mutates)
+    // User-owned system alerts
     match /alerts/{alertId} {
-      allow get: if hasVerifiedEmail() && isValidId(alertId) && isAdmin();
-      allow list: if hasVerifiedEmail() && isAdmin();
-      allow create: if hasVerifiedEmail() && isValidId(alertId) && isValidAlert(incoming()) && isSuperAdmin();
-      allow update: if hasVerifiedEmail() && isValidId(alertId) && isValidAlert(incoming()) && isSuperAdmin() && affectedKeys().hasOnly([
-        'id', 'type', 'title', 'description',
-        'actionText', 'severity', 'timestamp'
-      ]);
-      allow delete: if hasVerifiedEmail() && isValidId(alertId) && isSuperAdmin();
+      allow get: if hasVerifiedEmail() && isValidId(alertId) && isOwner(existing());
+      allow list: if hasVerifiedEmail() && isOwner(existing());
+      allow create: if hasVerifiedEmail() && isValidId(alertId) && isValidAlert(incoming());
+      allow update: if hasVerifiedEmail()
+        && isValidId(alertId)
+        && isValidAlert(incoming())
+        && isOwner(existing())
+        && isImmutableOwnership()
+        && affectedKeys().hasOnly([
+          'type', 'title', 'description', 'actionText', 'severity', 'timestamp'
+        ]);
+      allow delete: if hasVerifiedEmail() && isValidId(alertId) && isOwner(existing());
     }
   }
 }

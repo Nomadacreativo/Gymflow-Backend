@@ -14,6 +14,7 @@ export type UserRole = 'superadmin' | 'admin' | 'user';
 
 export interface SystemUser {
   id: string;
+  ownerUid?: string;
   username: string;
   displayName: string;
   email?: string;
@@ -31,6 +32,8 @@ export interface SystemUserDbRecord extends SystemUser {
 
 export interface Member {
   id: string;
+  ownerUid?: string;
+  createdAt?: string;
   name: string;
   email: string;
   avatar?: string;
@@ -45,6 +48,8 @@ export interface Member {
 
 export interface AccessEvent {
   id: string;
+  ownerUid?: string;
+  createdAt?: string;
   time: string;
   memberName: string;
   memberId: string;
@@ -57,6 +62,8 @@ export interface AccessEvent {
 
 export interface TerminalDevice {
   id: string;
+  ownerUid?: string;
+  createdAt?: string;
   name: string;
   model: 'SpeedFace-V5L' | 'ProFace-X';
   zone: string;
@@ -71,6 +78,8 @@ export interface TerminalDevice {
 
 export interface PlanItem {
   id: string;
+  ownerUid?: string;
+  createdAt?: string;
   name: string;
   tag: string;
   isPopular?: boolean;
@@ -103,6 +112,8 @@ export interface CoachAdherence {
 
 export interface Instructor {
   id: string;
+  ownerUid?: string;
+  createdAt?: string;
   name: string;
   specialty: string;
   rating: number;
@@ -128,6 +139,8 @@ export interface ExerciseMovement {
 
 export interface SystemAlert {
   id: string;
+  ownerUid?: string;
+  createdAt?: string;
   type: 'payment' | 'edge' | 'inventory';
   title: string;
   description: string;

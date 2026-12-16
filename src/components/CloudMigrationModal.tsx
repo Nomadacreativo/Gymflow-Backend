@@ -18,12 +18,14 @@ import {
 import { User } from 'firebase/auth';
 import { initializeDefaultCatalogsInFirestore } from '../lib/firestoreService';
 
+import { PlanItem, TerminalDevice } from '../types';
+
 interface CloudMigrationModalProps {
   isOpen: boolean;
   onClose: () => void;
   user: User | null;
   onLogin: () => void;
-  onMigrationComplete: () => void;
+  onMigrationComplete: (created?: { plans: PlanItem[]; terminals: TerminalDevice[] }) => void;
   isCloudConnected: boolean;
 }
 
@@ -51,9 +53,9 @@ export const CloudMigrationModal: React.FC<CloudMigrationModalProps> = ({
     setActionMessage(null);
 
     try {
-      await initializeDefaultCatalogsInFirestore();
-      setActionMessage('¡Catálogos de Planes y Terminales ZKTeco inicializados en PostgreSQL! La base de datos está lista para nuevos registros reales.');
-      onMigrationComplete();
+      const created = await initializeDefaultCatalogsInFirestore(user.uid);
+      setActionMessage('¡Catálogos de Planes y Terminales ZKTeco inicializados en lote en PostgreSQL! La base de datos está lista para nuevos registros reales.');
+      onMigrationComplete(created);
     } catch (err: any) {
       console.error('Initialization error:', err);
       setErrorMessage(err.message || 'Error inicializando catálogos en PostgreSQL');

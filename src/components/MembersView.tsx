@@ -29,6 +29,19 @@ interface MembersViewProps {
   onUpdateMemberStatus: (id: string, newStatus: 'Activo' | 'Suspendido') => void;
   onDeleteMember?: (id: string) => void;
   searchQuery?: string;
+  memberStats?: {
+    total: number;
+    active: number;
+    suspended: number;
+    bioPending: number;
+  } | null;
+  hasMore?: boolean;
+  isLoadingMore?: boolean;
+  onLoadMore?: () => void;
+  onServerFilterChange?: (filters: {
+    status: 'Todos' | 'Activo' | 'Suspendido';
+    bioStatus: 'Todos' | 'Registrada' | 'Pendiente';
+  }) => void;
 }
 
 export const MembersView: React.FC<MembersViewProps> = ({
@@ -37,6 +50,11 @@ export const MembersView: React.FC<MembersViewProps> = ({
   onUpdateMemberStatus,
   onDeleteMember,
   searchQuery = '',
+  memberStats = null,
+  hasMore = false,
+  isLoadingMore = false,
+  onLoadMore,
+  onServerFilterChange,
 }) => {
   const [localSearch, setLocalSearch] = useState(searchQuery);
   const [statusFilter, setStatusFilter] = useState<'Todos' | 'Activo' | 'Suspendido'>('Todos');
@@ -67,21 +85,23 @@ export const MembersView: React.FC<MembersViewProps> = ({
     });
   }, [members, localSearch, statusFilter, bioFilter]);
 
-  // Paginated view
-  const totalPages = Math.max(1, Math.ceil(filteredMembers.length / pageSize));
+  // Paginated view (when server-side Load More is active, display all loaded filtered rows)
+  const totalPages = hasMore || onLoadMore ? 1 : Math.max(1, Math.ceil(filteredMembers.length / pageSize));
   const safePage = Math.min(currentPage, totalPages);
   const paginatedMembers = useMemo(() => {
+    if (onLoadMore) return filteredMembers;
     const start = (safePage - 1) * pageSize;
     return filteredMembers.slice(start, start + pageSize);
-  }, [filteredMembers, safePage, pageSize]);
+  }, [filteredMembers, safePage, pageSize, onLoadMore]);
 
-  // Dynamic KPIs computed from real members
-  const totalActive = members.filter(m => m.status === 'Activo').length;
-  const totalBioPending = members.filter(m => m.bioStatus === 'Pendiente').length;
+  // Dynamic KPIs: prefer server-side aggregate counts when available to avoid full-collection reads
+  const totalMembersCount = memberStats ? memberStats.total : members.length;
+  const totalActive = memberStats ? memberStats.active : members.filter(m => m.status === 'Activo').length;
+  const totalBioPending = memberStats ? memberStats.bioPending : members.filter(m => m.bioStatus === 'Pendiente').length;
   const totalRenewalsSoon = members.filter(m => 
     m.renewalDate && (m.renewalDate.toLowerCase().includes('vence') || m.renewalDate.toLowerCase().includes('días'))
   ).length;
-  const totalSuspended = members.filter(m => m.status === 'Suspendido').length;
+  const totalSuspended = memberStats ? memberStats.suspended : members.filter(m => m.status === 'Suspendido').length;
 
   const handleExportCSV = () => {
     downloadSafeCsv(
@@ -153,7 +173,7 @@ export const MembersView: React.FC<MembersViewProps> = ({
           <div className="flex items-center gap-1.5 mt-4 pt-3 border-t border-[#35007f]/40 text-xs">
             <TrendingUp className="w-3.5 h-3.5 text-[#c3f400]" />
             <span className="text-[#c3f400] font-bold">
-              {members.length > 0 ? `${Math.round((totalActive / members.length) * 100)}%` : '0%'}
+              {totalMembersCount > 0 ? `${Math.round((totalActive / totalMembersCount) * 100)}%` : '0%'}
             </span>
             <span className="text-[#c4c9ac]">del padrón total</span>
           </div>
@@ -235,8 +255,10 @@ export const MembersView: React.FC<MembersViewProps> = ({
             <select
               value={statusFilter}
               onChange={(e) => {
-                setStatusFilter(e.target.value as any);
+                const nextStatus = e.target.value as 'Todos' | 'Activo' | 'Suspendido';
+                setStatusFilter(nextStatus);
                 setCurrentPage(1);
+                onServerFilterChange?.({ status: nextStatus, bioStatus: bioFilter });
               }}
               className="bg-transparent text-xs text-[#eaddff] outline-none cursor-pointer pr-2 font-medium"
             >
@@ -252,8 +274,10 @@ export const MembersView: React.FC<MembersViewProps> = ({
             <select
               value={bioFilter}
               onChange={(e) => {
-                setBioFilter(e.target.value as any);
+                const nextBio = e.target.value as 'Todos' | 'Registrada' | 'Pendiente';
+                setBioFilter(nextBio);
                 setCurrentPage(1);
+                onServerFilterChange?.({ status: statusFilter, bioStatus: nextBio });
               }}
               className="bg-transparent text-xs text-[#eaddff] outline-none cursor-pointer pr-2 font-medium"
             >
@@ -432,34 +456,47 @@ export const MembersView: React.FC<MembersViewProps> = ({
           {/* Dynamic Pagination Footer */}
           <div className="bg-[#140039] p-4 flex flex-col sm:flex-row items-center justify-between border-t border-[#35007f] gap-3 text-xs text-[#c4c9ac]">
             <p>
-              Mostrando {paginatedMembers.length} de {filteredMembers.length} socio{filteredMembers.length === 1 ? '' : 's'} (Total: {members.length})
+              Mostrando {paginatedMembers.length} de {filteredMembers.length} socio{filteredMembers.length === 1 ? '' : 's'} cargados (Total registrado: {totalMembersCount})
             </p>
-            {totalPages > 1 && (
-              <div className="flex items-center gap-1.5">
-                <button 
-                  disabled={safePage === 1}
-                  onClick={() => setCurrentPage(Math.max(1, safePage - 1))}
-                  className="w-8 h-8 rounded-full bg-[#290065] border border-[#35007f] flex items-center justify-center hover:bg-[#35007f] disabled:opacity-40 transition-colors text-white"
+            <div className="flex items-center gap-2">
+              {hasMore && onLoadMore && (
+                <button
+                  type="button"
+                  disabled={isLoadingMore}
+                  onClick={onLoadMore}
+                  className="px-4 py-1.5 rounded-full bg-[#290065] hover:bg-[#35007f] text-[#c3f400] border border-[#c3f400]/40 font-semibold text-xs disabled:opacity-50 transition-colors"
                 >
-                  <ChevronLeft className="w-4 h-4" />
+                  {isLoadingMore ? 'Cargando...' : 'Cargar más socios'}
                 </button>
-                <span className="px-3 py-1 bg-[#290065] rounded-full text-white font-mono text-xs">
-                  {safePage} / {totalPages}
-                </span>
-                <button 
-                  disabled={safePage >= totalPages}
-                  onClick={() => setCurrentPage(Math.min(totalPages, safePage + 1))}
-                  className="w-8 h-8 rounded-full bg-[#290065] border border-[#35007f] flex items-center justify-center hover:bg-[#35007f] disabled:opacity-40 transition-colors text-white"
-                >
-                  <ChevronRight className="w-4 h-4" />
-                </button>
-              </div>
-            )}
+              )}
+              {totalPages > 1 && (
+                <div className="flex items-center gap-1.5">
+                  <button 
+                    disabled={safePage === 1}
+                    onClick={() => setCurrentPage(Math.max(1, safePage - 1))}
+                    className="w-8 h-8 rounded-full bg-[#290065] border border-[#35007f] flex items-center justify-center hover:bg-[#35007f] disabled:opacity-40 transition-colors text-white"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                  </button>
+                  <span className="px-3 py-1 bg-[#290065] rounded-full text-white font-mono text-xs">
+                    {safePage} / {totalPages}
+                  </span>
+                  <button 
+                    disabled={safePage >= totalPages}
+                    onClick={() => setCurrentPage(Math.min(totalPages, safePage + 1))}
+                    className="w-8 h-8 rounded-full bg-[#290065] border border-[#35007f] flex items-center justify-center hover:bg-[#35007f] disabled:opacity-40 transition-colors text-white"
+                  >
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         </div>
       ) : (
         /* Grid Layout */
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+        <div className="flex flex-col gap-5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
           {paginatedMembers.map((m) => (
             <div 
               key={m.id}
@@ -537,6 +574,19 @@ export const MembersView: React.FC<MembersViewProps> = ({
               </div>
             </div>
           ))}
+          </div>
+          {hasMore && onLoadMore && (
+            <div className="flex justify-center">
+              <button
+                type="button"
+                disabled={isLoadingMore}
+                onClick={onLoadMore}
+                className="px-6 py-2.5 rounded-full bg-[#290065] hover:bg-[#35007f] text-[#c3f400] border border-[#c3f400]/40 font-semibold text-xs disabled:opacity-50 transition-colors"
+              >
+                {isLoadingMore ? 'Cargando más socios...' : 'Cargar más socios'}
+              </button>
+            </div>
+          )}
         </div>
       )}
 

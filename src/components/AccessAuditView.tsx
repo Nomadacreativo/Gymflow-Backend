@@ -25,6 +25,16 @@ interface AccessAuditViewProps {
   searchQuery?: string;
   terminalsCount?: number;
   onlineTerminalsCount?: number;
+  eventStats?: {
+    total: number;
+    approved: number;
+    rejected: number;
+  } | null;
+  hasMore?: boolean;
+  isLoadingMore?: boolean;
+  onLoadMore?: () => void;
+  onStatusFilterChange?: (status: 'Todos' | 'APROBADO' | 'RECHAZADO') => void;
+  onRefreshEvents?: () => Promise<void> | void;
 }
 
 export const AccessAuditView: React.FC<AccessAuditViewProps> = ({
@@ -33,10 +43,16 @@ export const AccessAuditView: React.FC<AccessAuditViewProps> = ({
   searchQuery = '',
   terminalsCount = 0,
   onlineTerminalsCount = 0,
+  eventStats = null,
+  hasMore = false,
+  isLoadingMore = false,
+  onLoadMore,
+  onStatusFilterChange,
+  onRefreshEvents,
 }) => {
   const [localSearch, setLocalSearch] = useState(searchQuery);
   const [terminalFilter, setTerminalFilter] = useState('Todas');
-  const [statusFilter, setStatusFilter] = useState('Todos');
+  const [statusFilter, setStatusFilter] = useState<'Todos' | 'APROBADO' | 'RECHAZADO'>('Todos');
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [currentPage, setCurrentPage] = useState(1);
   const pageSize = 15;
@@ -52,6 +68,7 @@ export const AccessAuditView: React.FC<AccessAuditViewProps> = ({
 
     const newEv: AccessEvent = {
       id: generateSecureId('ev-', 4),
+      createdAt: now.toISOString(),
       time: timeStr,
       memberName: isSuccess ? 'Socio Verificado (Prueba)' : 'Rostro Desconocido / Denegado',
       memberId: isSuccess ? 'ID: GYM-01' : 'ID: SIN-REGISTRO',
@@ -64,11 +81,15 @@ export const AccessAuditView: React.FC<AccessAuditViewProps> = ({
     onAddSimulatedEvent(newEv);
   };
 
-  const handleManualRefresh = () => {
+  const handleManualRefresh = async () => {
     setIsRefreshing(true);
-    setTimeout(() => {
-      setIsRefreshing(false);
-    }, 600);
+    try {
+      await onRefreshEvents?.();
+    } finally {
+      setTimeout(() => {
+        setIsRefreshing(false);
+      }, 350);
+    }
   };
 
   const filteredLogs = events.filter((ev) => {
@@ -84,14 +105,15 @@ export const AccessAuditView: React.FC<AccessAuditViewProps> = ({
     return matchesQuery && matchesTerminal && matchesStatus;
   });
 
-  const totalPages = Math.max(1, Math.ceil(filteredLogs.length / pageSize));
+  const totalPages = hasMore || onLoadMore ? 1 : Math.max(1, Math.ceil(filteredLogs.length / pageSize));
   const safePage = Math.min(currentPage, totalPages);
-  const paginatedLogs = filteredLogs.slice((safePage - 1) * pageSize, safePage * pageSize);
+  const paginatedLogs = onLoadMore ? filteredLogs : filteredLogs.slice((safePage - 1) * pageSize, safePage * pageSize);
 
-  // Dynamic Metrics
-  const totalApproved = events.filter(e => e.status === 'APROBADO').length;
-  const totalRejected = events.filter(e => e.status === 'RECHAZADO').length;
-  const approvalRate = events.length > 0 ? Math.round((totalApproved / events.length) * 100) : 100;
+  // Dynamic Metrics: prefer server-side aggregate counts when connected
+  const totalEventsCount = eventStats ? eventStats.total : events.length;
+  const totalApproved = eventStats ? eventStats.approved : events.filter(e => e.status === 'APROBADO').length;
+  const totalRejected = eventStats ? eventStats.rejected : events.filter(e => e.status === 'RECHAZADO').length;
+  const approvalRate = totalEventsCount > 0 ? Math.round((totalApproved / totalEventsCount) * 100) : 100;
 
   const handleExport = () => {
     downloadSafeCsv(
@@ -158,7 +180,7 @@ export const AccessAuditView: React.FC<AccessAuditViewProps> = ({
               <LogIn className="w-5 h-5" />
             </div>
           </div>
-          <div className="font-headline text-3xl text-white">{events.length}</div>
+          <div className="font-headline text-3xl text-white">{totalEventsCount}</div>
           <p className="text-xs text-[#c4c9ac] mt-2">Registrados en el sistema</p>
         </div>
 
@@ -172,7 +194,7 @@ export const AccessAuditView: React.FC<AccessAuditViewProps> = ({
           </div>
           <div className="font-headline text-3xl text-[#c3f400]">{totalApproved}</div>
           <p className="text-xs text-[#c4c9ac] mt-2">
-            {events.length > 0 ? `${approvalRate}% de tasa de aprobación` : 'Sin accesos registrados'}
+            {totalEventsCount > 0 ? `${approvalRate}% de tasa de aprobación` : 'Sin accesos registrados'}
           </p>
         </div>
 
@@ -260,8 +282,10 @@ export const AccessAuditView: React.FC<AccessAuditViewProps> = ({
               <select
                 value={statusFilter}
                 onChange={(e) => {
-                  setStatusFilter(e.target.value);
+                  const nextStatus = e.target.value as 'Todos' | 'APROBADO' | 'RECHAZADO';
+                  setStatusFilter(nextStatus);
                   setCurrentPage(1);
+                  onStatusFilterChange?.(nextStatus);
                 }}
                 className="bg-transparent text-white outline-none cursor-pointer pr-1"
               >
@@ -365,29 +389,41 @@ export const AccessAuditView: React.FC<AccessAuditViewProps> = ({
         {filteredLogs.length > 0 && (
           <div className="flex flex-col sm:flex-row justify-between items-center border-t border-[#35007f]/40 pt-4 gap-4 text-xs text-[#c4c9ac]">
             <span>
-              Mostrando {paginatedLogs.length} de {filteredLogs.length} registros de acceso hoy
+              Mostrando {paginatedLogs.length} de {filteredLogs.length} registros cargados (Total registrado: {totalEventsCount})
             </span>
-            {totalPages > 1 && (
-              <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-2">
+              {hasMore && onLoadMore && (
                 <button
-                  disabled={safePage === 1}
-                  onClick={() => setCurrentPage(Math.max(1, safePage - 1))}
-                  className="w-8 h-8 rounded-full bg-[#140039] flex items-center justify-center hover:bg-[#35007f] text-white disabled:opacity-40 transition-colors border border-[#35007f]"
+                  type="button"
+                  disabled={isLoadingMore}
+                  onClick={onLoadMore}
+                  className="px-4 py-1.5 rounded-full bg-[#140039] hover:bg-[#35007f] text-[#c3f400] border border-[#c3f400]/40 font-semibold text-xs disabled:opacity-50 transition-colors"
                 >
-                  <ChevronLeft className="w-4 h-4" />
+                  {isLoadingMore ? 'Cargando...' : 'Cargar más registros'}
                 </button>
-                <span className="px-3 py-1 bg-[#140039] rounded-full text-white font-mono text-xs">
-                  {safePage} / {totalPages}
-                </span>
-                <button
-                  disabled={safePage >= totalPages}
-                  onClick={() => setCurrentPage(Math.min(totalPages, safePage + 1))}
-                  className="w-8 h-8 rounded-full bg-[#140039] flex items-center justify-center hover:bg-[#35007f] text-white disabled:opacity-40 transition-colors border border-[#35007f]"
-                >
-                  <ChevronRight className="w-4 h-4" />
-                </button>
-              </div>
-            )}
+              )}
+              {totalPages > 1 && (
+                <div className="flex items-center gap-1.5">
+                  <button
+                    disabled={safePage === 1}
+                    onClick={() => setCurrentPage(Math.max(1, safePage - 1))}
+                    className="w-8 h-8 rounded-full bg-[#140039] flex items-center justify-center hover:bg-[#35007f] text-white disabled:opacity-40 transition-colors border border-[#35007f]"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                  </button>
+                  <span className="px-3 py-1 bg-[#140039] rounded-full text-white font-mono text-xs">
+                    {safePage} / {totalPages}
+                  </span>
+                  <button
+                    disabled={safePage >= totalPages}
+                    onClick={() => setCurrentPage(Math.min(totalPages, safePage + 1))}
+                    className="w-8 h-8 rounded-full bg-[#140039] flex items-center justify-center hover:bg-[#35007f] text-white disabled:opacity-40 transition-colors border border-[#35007f]"
+                  >
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         )}
       </div>

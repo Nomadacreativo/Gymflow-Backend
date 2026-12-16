@@ -2,10 +2,12 @@
   "entities": {
     "Member": {
       "title": "Member",
-      "description": "A gym member.",
+      "description": "A gym member owned by a specific authenticated user.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 50 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "maxLength": 50 },
         "name": { "type": "string", "maxLength": 100 },
         "email": { "type": "string", "maxLength": 100 },
         "avatar": { "type": "string", "maxLength": 1000 },
@@ -17,14 +19,16 @@
         "status": { "type": "string", "maxLength": 20 },
         "phone": { "type": "string", "maxLength": 20 }
       },
-      "required": ["name", "email", "plan", "status"]
+      "required": ["ownerUid", "createdAt", "name", "email", "plan", "status"]
     },
     "AccessEvent": {
       "title": "Access Event",
-      "description": "Log of a member accessing the gym.",
+      "description": "Log of a member accessing the gym, scoped to the owning user.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 64 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "maxLength": 50 },
         "time": { "type": "string", "maxLength": 20 },
         "memberName": { "type": "string", "maxLength": 100 },
         "memberId": { "type": "string", "maxLength": 50 },
@@ -34,14 +38,16 @@
         "detail": { "type": "string", "maxLength": 200 },
         "isNew": { "type": "boolean" }
       },
-      "required": ["time", "memberName", "memberId", "terminal", "status", "detail"]
+      "required": ["ownerUid", "createdAt", "time", "memberName", "memberId", "terminal", "status", "detail"]
     },
     "PlanItem": {
       "title": "Plan",
-      "description": "A gym membership plan.",
+      "description": "A gym membership plan owned by a specific authenticated user.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 64 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "maxLength": 50 },
         "name": { "type": "string", "maxLength": 100 },
         "tag": { "type": "string", "maxLength": 50 },
         "isPopular": { "type": "boolean" },
@@ -53,14 +59,16 @@
         "excludedBenefits": { "type": "array", "items": { "type": "string", "maxLength": 200 } },
         "activeMembers": { "type": "number" }
       },
-      "required": ["name", "price", "period"]
+      "required": ["ownerUid", "createdAt", "name", "price", "period"]
     },
     "TerminalDevice": {
       "title": "Terminal Device",
-      "description": "A terminal for gym access.",
+      "description": "A biometric access terminal owned by a specific authenticated user.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 64 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "maxLength": 50 },
         "name": { "type": "string", "maxLength": 100 },
         "model": { "type": "string", "maxLength": 50 },
         "zone": { "type": "string", "maxLength": 100 },
@@ -72,14 +80,16 @@
         "capacity": { "type": "string", "maxLength": 50 },
         "activeUsers": { "type": "number" }
       },
-      "required": ["name", "model", "zone", "status"]
+      "required": ["ownerUid", "createdAt", "name", "model", "zone", "status"]
     },
     "Instructor": {
       "title": "Instructor",
-      "description": "A gym instructor.",
+      "description": "A gym instructor owned by a specific authenticated user.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 64 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "maxLength": 50 },
         "name": { "type": "string", "maxLength": 100 },
         "specialty": { "type": "string", "maxLength": 100 },
         "rating": { "type": "number" },
@@ -92,14 +102,16 @@
         "phone": { "type": "string", "maxLength": 20 },
         "avatar": { "type": "string", "maxLength": 1000 }
       },
-      "required": ["name", "specialty", "email"]
+      "required": ["ownerUid", "createdAt", "name", "specialty", "email"]
     },
     "SystemAlert": {
       "title": "System Alert",
-      "description": "System notification.",
+      "description": "System notification scoped to the owning user.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 64 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "maxLength": 50 },
         "type": { "type": "string", "maxLength": 50 },
         "title": { "type": "string", "maxLength": 100 },
         "description": { "type": "string", "maxLength": 500 },
@@ -107,13 +119,14 @@
         "severity": { "type": "string", "maxLength": 20 },
         "timestamp": { "type": "string", "maxLength": 50 }
       },
-      "required": ["type", "title", "description", "severity", "timestamp"]
+      "required": ["ownerUid", "createdAt", "type", "title", "description", "severity", "timestamp"]
     },
     "AdminProfile": {
       "title": "Admin Profile",
-      "description": "Authorized RBAC role record for gym administrators and staff.",
+      "description": "Self-owned administrator profile keyed by Firebase Auth UID.",
       "type": "object",
       "properties": {
+        "ownerUid": { "type": "string", "maxLength": 128 },
         "role": { "type": "string", "enum": ["superadmin", "admin", "user"] },
         "active": { "type": "boolean" },
         "email": { "type": "string", "maxLength": 100 },
@@ -121,14 +134,15 @@
         "displayName": { "type": "string", "maxLength": 80 },
         "updatedAt": { "type": "string", "maxLength": 50 }
       },
-      "required": ["role", "active", "email"]
+      "required": ["ownerUid", "role", "active", "email"]
     },
     "SystemUser": {
       "title": "System User",
-      "description": "Registered back-office account with scrypt password hash and role permissions (Super Admin only).",
+      "description": "Registered back-office account with scrypt password hash owned by the authenticated user.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 64 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
         "username": { "type": "string", "maxLength": 40 },
         "displayName": { "type": "string", "maxLength": 80 },
         "email": { "type": "string", "maxLength": 100 },
@@ -140,41 +154,41 @@
         "createdAt": { "type": "string", "maxLength": 50 },
         "updatedAt": { "type": "string", "maxLength": 50 }
       },
-      "required": ["id", "username", "displayName", "role", "active", "passwordHash", "salt", "createdAt"]
+      "required": ["id", "ownerUid", "username", "displayName", "role", "active", "passwordHash", "salt", "createdAt"]
     }
   },
   "firestore": {
     "admins/{adminId}": {
       "schema": { "$ref": "#/entities/AdminProfile" },
-      "description": "RBAC role assignments for authenticated Google staff accounts"
+      "description": "Self-owned profile document keyed by request.auth.uid"
     },
     "systemUsers/{userId}": {
       "schema": { "$ref": "#/entities/SystemUser" },
-      "description": "Registered back-office accounts (Super Admin and staff profiles with scrypt password hashes)"
+      "description": "User-scoped back-office accounts (strictly isolated by ownerUid)"
     },
     "members/{memberId}": {
       "schema": { "$ref": "#/entities/Member" },
-      "description": "Collection of gym members"
+      "description": "User-scoped gym members collection (paginated by ownerUid + createdAt)"
     },
     "accessEvents/{eventId}": {
       "schema": { "$ref": "#/entities/AccessEvent" },
-      "description": "Collection of access events"
+      "description": "User-scoped biometric access logs (paginated by ownerUid + createdAt)"
     },
     "plans/{planId}": {
       "schema": { "$ref": "#/entities/PlanItem" },
-      "description": "Collection of membership plans"
+      "description": "User-scoped membership plans catalog"
     },
     "terminals/{terminalId}": {
       "schema": { "$ref": "#/entities/TerminalDevice" },
-      "description": "Collection of access terminals"
+      "description": "User-scoped ZKTeco access terminals catalog"
     },
     "instructors/{instructorId}": {
       "schema": { "$ref": "#/entities/Instructor" },
-      "description": "Collection of instructors"
+      "description": "User-scoped instructors catalog"
     },
     "alerts/{alertId}": {
       "schema": { "$ref": "#/entities/SystemAlert" },
-      "description": "Collection of system alerts"
+      "description": "User-scoped system alerts"
     }
   }
 }

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { User } from 'firebase/auth';
 import { 
   NavigationTab, 
@@ -23,25 +23,31 @@ import {
   loginWithGoogle,
   logoutUser,
   subscribeToAuth,
-  subscribeToMembers,
-  subscribeToPlans,
-  subscribeToTerminals,
-  subscribeToInstructors,
-  subscribeToAccessEvents,
-  subscribeToAlerts,
-  addMemberToFirestore,
+  fetchMembersPage,
+  fetchAccessEventsPage,
+  subscribeToRecentAccessEvents,
+  fetchMemberKpiCounts,
+  fetchAccessEventCounts,
+  fetchPlansOnce,
+  fetchTerminalsOnce,
+  fetchInstructorsOnce,
+  fetchAlertsOnce,
+  createMemberWithAccessEventBatch,
   updateMemberStatusInFirestore,
   deleteMemberFromFirestore,
   addPlanToFirestore,
   updatePlanInFirestore,
   addTerminalToFirestore,
-  updateTerminalInFirestore,
+  updateTerminalStatusInFirestore,
   addInstructorToFirestore,
   addAccessEventToFirestore,
-  checkFirestoreHasData,
   registerSuperAdminAndUsersInFirestore,
   deleteSystemUserFromFirestore,
-  formatUserFriendlySyncError
+  formatUserFriendlySyncError,
+  formatGoogleAuthError,
+  FirestoreCursor,
+  MemberKpiCounts,
+  AccessEventCounts
 } from './lib/firestoreService';
 import { fetchSystemUsersDbRecords, logoutSession } from './lib/authService';
 import { clampText, generateSecureId, isValidEmail } from './lib/security';
@@ -108,11 +114,10 @@ export default function App() {
   const [showReceiptModal, setShowReceiptModal] = useState<boolean>(false);
   const [showMigrationModal, setShowMigrationModal] = useState<boolean>(false);
 
-  // Firebase & Cloud State
+  // Cloud & Pagination State
   const [user, setUser] = useState<User | null>(null);
-  const [isCloudConnected, setIsCloudConnected] = useState<boolean>(true);
+  const [isCloudConnected] = useState<boolean>(true);
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
-  const [hasFirestoreData, setHasFirestoreData] = useState<boolean>(false);
   const [cloudNotification, setCloudNotification] = useState<string | null>(null);
   const [isBannerDismissed, setIsBannerDismissed] = useState<boolean>(false);
 
@@ -123,6 +128,41 @@ export default function App() {
   const [instructors, setInstructors] = useState<Instructor[]>(initialInstructors);
   const [accessEvents, setAccessEvents] = useState<AccessEvent[]>(initialAccessEvents);
   const [alerts, setAlerts] = useState<SystemAlert[]>(initialSystemAlerts);
+
+  // Server-Side Pagination & Aggregate KPI State
+  const [membersCursor, setMembersCursor] = useState<FirestoreCursor>(null);
+  const [hasMoreMembers, setHasMoreMembers] = useState<boolean>(false);
+  const [isLoadingMoreMembers, setIsLoadingMoreMembers] = useState<boolean>(false);
+  const [memberFilters, setMemberFilters] = useState<{
+    status: 'Todos' | 'Activo' | 'Suspendido';
+    bioStatus: 'Todos' | 'Registrada' | 'Pendiente';
+  }>({ status: 'Todos', bioStatus: 'Todos' });
+  const [memberStats, setMemberStats] = useState<MemberKpiCounts | null>(null);
+
+  const [eventsCursor, setEventsCursor] = useState<FirestoreCursor>(null);
+  const [hasMoreEvents, setHasMoreEvents] = useState<boolean>(false);
+  const [isLoadingMoreEvents, setIsLoadingMoreEvents] = useState<boolean>(false);
+  const [accessStatusFilter, setAccessStatusFilter] = useState<'Todos' | 'APROBADO' | 'RECHAZADO'>('Todos');
+  const [eventStats, setEventStats] = useState<AccessEventCounts | null>(null);
+
+  // Per-UID cache flags to prevent redundant catalog reads on tab switches
+  const loadedCacheRef = useRef<{
+    uid: string | null;
+    membersLoaded: boolean;
+    plansLoaded: boolean;
+    terminalsLoaded: boolean;
+    instructorsLoaded: boolean;
+    alertsLoaded: boolean;
+    memberStatsLoaded: boolean;
+  }>({
+    uid: null,
+    membersLoaded: false,
+    plansLoaded: false,
+    terminalsLoaded: false,
+    instructorsLoaded: false,
+    alertsLoaded: false,
+    memberStatsLoaded: false,
+  });
 
   // Form states for New Member Modal
   const [newMemberName, setNewMemberName] = useState('');
@@ -137,81 +177,209 @@ export default function App() {
   const [receiptSuccess, setReceiptSuccess] = useState(false);
   const [receiptError, setReceiptError] = useState<string | null>(null);
 
-  // Listen to Firebase Auth state
+  const notifySyncError = useCallback((err: unknown) => {
+    setCloudNotification(formatUserFriendlySyncError(err));
+    setTimeout(() => setCloudNotification(null), 5000);
+  }, []);
+
+  // Listen to Firebase Auth state (no redundant startup query)
   useEffect(() => {
-    const unsub = subscribeToAuth(async (currentUser) => {
+    const unsub = subscribeToAuth((currentUser) => {
       setUser(currentUser);
-      if (currentUser) {
-        setIsSyncing(true);
-        try {
-          const hasData = await checkFirestoreHasData();
-          setHasFirestoreData(hasData);
-        } catch (e) {
-          console.warn('Error checking Firestore data:', e);
-        } finally {
-          setIsSyncing(false);
-        }
+      if (!currentUser || loadedCacheRef.current.uid !== currentUser.uid) {
+        loadedCacheRef.current = {
+          uid: currentUser?.uid ?? null,
+          membersLoaded: false,
+          plansLoaded: false,
+          terminalsLoaded: false,
+          instructorsLoaded: false,
+          alertsLoaded: false,
+          memberStatsLoaded: false,
+        };
+        setMembersCursor(null);
+        setHasMoreMembers(false);
+        setMemberStats(null);
+        setEventsCursor(null);
+        setHasMoreEvents(false);
+        setEventStats(null);
       }
     });
     return () => unsub();
   }, []);
 
-  // Subscribe to live Firestore collections when user is authenticated
-  useEffect(() => {
-    if (!user) return;
+  const loadFirstMembersPage = useCallback(
+    async (
+      uid: string,
+      filters: { status: 'Todos' | 'Activo' | 'Suspendido'; bioStatus: 'Todos' | 'Registrada' | 'Pendiente' }
+    ) => {
+      const page = await fetchMembersPage(uid, {
+        pageSize: 12,
+        status: filters.status,
+        bioStatus: filters.bioStatus,
+      });
+      setMembers(page.items);
+      setMembersCursor(page.lastDoc);
+      setHasMoreMembers(page.hasMore);
+      loadedCacheRef.current.membersLoaded = true;
+    },
+    []
+  );
 
-    setIsSyncing(true);
-    const unsubs: (() => void)[] = [];
-    let permissionNotified = false;
-    const handleSyncError = (err: Error) => {
-      setIsSyncing(false);
-      if (!permissionNotified) {
-        permissionNotified = true;
-        setCloudNotification(formatUserFriendlySyncError(err));
-        setTimeout(() => setCloudNotification(null), 5000);
+  // Compute current active tab safely for tab-aware lazy loading
+  const resolvedActiveTab: NavigationTab = systemUser
+    ? canAccessTab(systemUser.role, currentTab)
+      ? currentTab
+      : 'miembros'
+    : 'dashboard';
+
+  // Tab-aware lazy one-time reads & server-side KPI counts (eliminates 6 permanent listeners)
+  useEffect(() => {
+    if (!user || !systemUser) return;
+    const uid = user.uid;
+    const cache = loadedCacheRef.current;
+    let cancelled = false;
+
+    const loadTabData = async () => {
+      const tasks: Promise<void>[] = [];
+
+      const needsMembers = ['dashboard', 'miembros', 'ventas', 'suscripciones', 'gemini'].includes(resolvedActiveTab);
+      const needsMemberStats = ['dashboard', 'miembros', 'ventas', 'suscripciones'].includes(resolvedActiveTab);
+      const needsPlans = ['dashboard', 'miembros', 'ventas', 'suscripciones', 'gemini'].includes(resolvedActiveTab);
+      const needsTerminals = ['dashboard', 'terminales', 'accesos', 'gemini'].includes(resolvedActiveTab);
+      const needsInstructors = ['instructores', 'calendar', 'gemini'].includes(resolvedActiveTab);
+      const needsAlerts = resolvedActiveTab === 'dashboard';
+
+      if (needsMembers && !cache.membersLoaded) {
+        tasks.push(
+          loadFirstMembersPage(uid, memberFilters).catch((err) => {
+            if (!cancelled) notifySyncError(err);
+          })
+        );
+      }
+
+      if (needsMemberStats && !cache.memberStatsLoaded) {
+        tasks.push(
+          fetchMemberKpiCounts(uid)
+            .then((counts) => {
+              if (!cancelled) {
+                setMemberStats(counts);
+                cache.memberStatsLoaded = true;
+              }
+            })
+            .catch(() => {})
+        );
+      }
+
+      if (needsPlans && !cache.plansLoaded) {
+        tasks.push(
+          fetchPlansOnce(uid, 25)
+            .then((livePlans) => {
+              if (!cancelled) {
+                if (livePlans.length > 0) setPlans(livePlans);
+                cache.plansLoaded = true;
+              }
+            })
+            .catch((err) => {
+              if (!cancelled) notifySyncError(err);
+            })
+        );
+      }
+
+      if (needsTerminals && !cache.terminalsLoaded) {
+        tasks.push(
+          fetchTerminalsOnce(uid, 25)
+            .then((liveTerminals) => {
+              if (!cancelled) {
+                if (liveTerminals.length > 0) setTerminals(liveTerminals);
+                cache.terminalsLoaded = true;
+              }
+            })
+            .catch((err) => {
+              if (!cancelled) notifySyncError(err);
+            })
+        );
+      }
+
+      if (needsInstructors && !cache.instructorsLoaded) {
+        tasks.push(
+          fetchInstructorsOnce(uid, 30)
+            .then((liveInstructors) => {
+              if (!cancelled) {
+                setInstructors(liveInstructors);
+                cache.instructorsLoaded = true;
+              }
+            })
+            .catch((err) => {
+              if (!cancelled) notifySyncError(err);
+            })
+        );
+      }
+
+      if (needsAlerts && !cache.alertsLoaded) {
+        tasks.push(
+          fetchAlertsOnce(uid, 20)
+            .then((liveAlerts) => {
+              if (!cancelled) {
+                setAlerts(liveAlerts);
+                cache.alertsLoaded = true;
+              }
+            })
+            .catch((err) => {
+              if (!cancelled) notifySyncError(err);
+            })
+        );
+      }
+
+      if (tasks.length === 0) return;
+      setIsSyncing(true);
+      try {
+        await Promise.all(tasks);
+      } finally {
+        if (!cancelled) setIsSyncing(false);
       }
     };
 
-    const unsubMembers = subscribeToMembers((liveMembers) => {
-      setMembers(liveMembers);
-      if (liveMembers.length > 0) {
-        setHasFirestoreData(true);
-      }
-      setIsSyncing(false);
-    }, handleSyncError);
-    unsubs.push(unsubMembers);
+    void loadTabData();
+    return () => {
+      cancelled = true;
+    };
+  }, [user, systemUser, resolvedActiveTab, loadFirstMembersPage, memberFilters, notifySyncError]);
 
-    const unsubPlans = subscribeToPlans((livePlans) => {
-      if (livePlans.length > 0) setPlans(livePlans);
-    }, handleSyncError);
-    unsubs.push(unsubPlans);
+  // Single bounded live listener strictly while viewing the live Access Audit tab
+  useEffect(() => {
+    if (!user || !systemUser || resolvedActiveTab !== 'accesos') return;
+    let cancelled = false;
+    setIsSyncing(true);
 
-    const unsubTerminals = subscribeToTerminals((liveTerminals) => {
-      if (liveTerminals.length > 0) setTerminals(liveTerminals);
-    }, handleSyncError);
-    unsubs.push(unsubTerminals);
+    void fetchAccessEventCounts(user.uid).then((counts) => {
+      if (!cancelled) setEventStats(counts);
+    });
 
-    const unsubInstructors = subscribeToInstructors((liveInstructors) => {
-      setInstructors(liveInstructors);
-    }, handleSyncError);
-    unsubs.push(unsubInstructors);
-
-    const unsubEvents = subscribeToAccessEvents((liveEvents) => {
-      setAccessEvents(liveEvents);
-    }, handleSyncError);
-    unsubs.push(unsubEvents);
-
-    const unsubAlerts = subscribeToAlerts((liveAlerts) => {
-      setAlerts(liveAlerts);
-    }, handleSyncError);
-    unsubs.push(unsubAlerts);
+    const unsub = subscribeToRecentAccessEvents(
+      user.uid,
+      (page) => {
+        if (cancelled) return;
+        setAccessEvents(page.items);
+        setEventsCursor(page.lastDoc);
+        setHasMoreEvents(page.hasMore);
+        setIsSyncing(false);
+      },
+      (err) => {
+        if (!cancelled) {
+          setIsSyncing(false);
+          notifySyncError(err);
+        }
+      },
+      { pageSize: 15, status: accessStatusFilter }
+    );
 
     return () => {
-      unsubs.forEach(fn => fn());
+      cancelled = true;
+      unsub();
     };
-  }, [user]);
+  }, [user, systemUser, resolvedActiveTab, accessStatusFilter, notifySyncError]);
 
-  // Automatically register Super Admin & system users in the persistent database once connected
+  // Automatically register Super Admin & system users in the persistent database (batched)
   const syncSystemUsersToDatabase = async (targetFirebaseUser?: User | null) => {
     const activeFbUser = targetFirebaseUser ?? user;
     if (!activeFbUser || !isSuperAdmin) return;
@@ -267,19 +435,18 @@ export default function App() {
     setCurrentTab(tab);
   };
 
-  // Auth Handlers (Google Workspace / Calendar Sync)
-  const handleGoogleLogin = async () => {
+  // Auth Handlers (Basic Google Sign-In vs Optional Google Calendar Scopes)
+  const handleGoogleLogin = async (includeCalendarScopes = false) => {
     if (!isSuperAdmin) return;
     try {
-      const { user: loggedUser } = await loginWithGoogle();
+      const { user: loggedUser } = await loginWithGoogle({ includeCalendarScopes });
       setUser(loggedUser);
       await syncSystemUsersToDatabase(loggedUser);
       setCloudNotification(`¡Sesión iniciada con Google (${loggedUser.email})! Super Administrador y base de datos sincronizados.`);
       setTimeout(() => setCloudNotification(null), 4500);
     } catch (err) {
-      console.error('Error in Google Login:', err);
-      setCloudNotification('No se pudo conectar con Google. Verifica el permiso emergente e intenta de nuevo.');
-      setTimeout(() => setCloudNotification(null), 4500);
+      setCloudNotification(formatGoogleAuthError(err));
+      setTimeout(() => setCloudNotification(null), 6000);
     }
   };
 
@@ -296,6 +463,86 @@ export default function App() {
     }
   };
 
+  // Server-Side Pagination & Filter Handlers
+  const handleMemberServerFilterChange = async (filters: {
+    status: 'Todos' | 'Activo' | 'Suspendido';
+    bioStatus: 'Todos' | 'Registrada' | 'Pendiente';
+  }) => {
+    setMemberFilters(filters);
+    if (!user) return;
+    setIsSyncing(true);
+    try {
+      await loadFirstMembersPage(user.uid, filters);
+    } catch (err) {
+      notifySyncError(err);
+    } finally {
+      setIsSyncing(false);
+    }
+  };
+
+  const handleLoadMoreMembers = async () => {
+    if (!user || !hasMoreMembers || isLoadingMoreMembers || !membersCursor) return;
+    setIsLoadingMoreMembers(true);
+    try {
+      const nextPage = await fetchMembersPage(user.uid, {
+        pageSize: 12,
+        cursor: membersCursor,
+        status: memberFilters.status,
+        bioStatus: memberFilters.bioStatus,
+      });
+      setMembers((prev) => {
+        const seen = new Set(prev.map((m) => m.id));
+        const appended = nextPage.items.filter((m) => !seen.has(m.id));
+        return [...prev, ...appended];
+      });
+      setMembersCursor(nextPage.lastDoc);
+      setHasMoreMembers(nextPage.hasMore);
+    } catch (err) {
+      notifySyncError(err);
+    } finally {
+      setIsLoadingMoreMembers(false);
+    }
+  };
+
+  const handleLoadMoreEvents = async () => {
+    if (!user || !hasMoreEvents || isLoadingMoreEvents || !eventsCursor) return;
+    setIsLoadingMoreEvents(true);
+    try {
+      const nextPage = await fetchAccessEventsPage(user.uid, {
+        pageSize: 15,
+        cursor: eventsCursor,
+        status: accessStatusFilter,
+      });
+      setAccessEvents((prev) => {
+        const seen = new Set(prev.map((e) => e.id));
+        const appended = nextPage.items.filter((e) => !seen.has(e.id));
+        return [...prev, ...appended];
+      });
+      setEventsCursor(nextPage.lastDoc);
+      setHasMoreEvents(nextPage.hasMore);
+    } catch (err) {
+      notifySyncError(err);
+    } finally {
+      setIsLoadingMoreEvents(false);
+    }
+  };
+
+  const handleRefreshAccessEvents = async () => {
+    if (!user) return;
+    try {
+      const [page, counts] = await Promise.all([
+        fetchAccessEventsPage(user.uid, { pageSize: 15, status: accessStatusFilter }),
+        fetchAccessEventCounts(user.uid),
+      ]);
+      setAccessEvents(page.items);
+      setEventsCursor(page.lastDoc);
+      setHasMoreEvents(page.hasMore);
+      setEventStats(counts);
+    } catch (err) {
+      notifySyncError(err);
+    }
+  };
+
   // Handlers for Data Mutations
   const handleCreateMember = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -306,9 +553,12 @@ export default function App() {
     const slug = cleanName.toLowerCase().replace(/[^a-z0-9]+/g, '.').replace(/^\.+|\.+$/g, '') || 'socio';
     const finalEmail = cleanEmailInput && isValidEmail(cleanEmailInput) ? cleanEmailInput : `${slug}@gymflow.mx`;
 
+    const nowIso = new Date().toISOString();
     const newId = generateSecureId('GYM-', 3).toUpperCase();
     const newMember: Member = {
       id: newId,
+      ownerUid: user?.uid,
+      createdAt: nowIso,
       name: cleanName,
       email: finalEmail,
       plan: clampText(newMemberPlan || plans[0]?.name || 'Mensual', 50),
@@ -320,14 +570,22 @@ export default function App() {
     };
 
     setMembers(prev => [newMember, ...prev]);
+    setMemberStats(prev => prev ? {
+      total: prev.total + 1,
+      active: prev.active + 1,
+      suspended: prev.suspended,
+      bioPending: prev.bioPending + (newMemberBio === 'Pendiente' ? 1 : 0),
+    } : prev);
     setShowNewMemberModal(false);
     setNewMemberName('');
     setNewMemberEmail('');
 
-    // Also record access log
+    // Also record initial enrollment access log atomically in the same batch
     const now = new Date().toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
     const newEvent: AccessEvent = {
       id: generateSecureId('ev-', 4),
+      ownerUid: user?.uid,
+      createdAt: nowIso,
       time: now,
       memberName: newMember.name,
       memberId: `ID: ${newMember.id}`,
@@ -337,15 +595,19 @@ export default function App() {
       isNew: true
     };
     setAccessEvents(prev => [newEvent, ...prev]);
+    setEventStats(prev => prev ? {
+      total: prev.total + 1,
+      approved: prev.approved + 1,
+      rejected: prev.rejected,
+    } : prev);
 
     if (user) {
       try {
-        await addMemberToFirestore(newMember);
-        await addAccessEventToFirestore(newEvent);
-        setCloudNotification(`Socio ${newMember.name} guardado en PostgreSQL.`);
+        await createMemberWithAccessEventBatch(newMember, newEvent, user.uid);
+        setCloudNotification(`Socio ${newMember.name} y registro de acceso guardados en lote en PostgreSQL.`);
         setTimeout(() => setCloudNotification(null), 3500);
       } catch (err) {
-        console.error('Error writing member:', err);
+        console.error('Error writing member batch:', err);
         setCloudNotification('El socio se registró en pantalla, pero falló la sincronización remota.');
         setTimeout(() => setCloudNotification(null), 4500);
       }
@@ -369,7 +631,20 @@ export default function App() {
   };
 
   const handleUpdateMemberStatus = async (id: string, newStatus: 'Activo' | 'Suspendido') => {
+    const previous = members.find(m => m.id === id);
     setMembers(prev => prev.map(m => m.id === id ? { ...m, status: newStatus } : m));
+    if (previous && previous.status !== newStatus) {
+      setMemberStats(prev => {
+        if (!prev) return prev;
+        const deltaActive = newStatus === 'Activo' ? 1 : previous.status === 'Activo' ? -1 : 0;
+        const deltaSuspended = newStatus === 'Suspendido' ? 1 : previous.status === 'Suspendido' ? -1 : 0;
+        return {
+          ...prev,
+          active: Math.max(0, prev.active + deltaActive),
+          suspended: Math.max(0, prev.suspended + deltaSuspended),
+        };
+      });
+    }
     if (user) {
       try {
         await updateMemberStatusInFirestore(id, newStatus);
@@ -386,6 +661,14 @@ export default function App() {
   const handleDeleteMember = async (id: string) => {
     const target = members.find(m => m.id === id);
     setMembers(prev => prev.filter(m => m.id !== id));
+    if (target) {
+      setMemberStats(prev => prev ? {
+        total: Math.max(0, prev.total - 1),
+        active: Math.max(0, prev.active - (target.status === 'Activo' ? 1 : 0)),
+        suspended: Math.max(0, prev.suspended - (target.status === 'Suspendido' ? 1 : 0)),
+        bioPending: Math.max(0, prev.bioPending - (target.bioStatus === 'Pendiente' ? 1 : 0)),
+      } : prev);
+    }
     if (user) {
       try {
         await deleteMemberFromFirestore(id);
@@ -420,11 +703,16 @@ export default function App() {
 
   const handleAddNewPlan = async (newPlan: PlanItem) => {
     if (!isSuperAdmin) return;
-    setPlans(prev => [...prev, newPlan]);
+    const stampedPlan: PlanItem = {
+      ...newPlan,
+      ownerUid: user?.uid,
+      createdAt: newPlan.createdAt || new Date().toISOString(),
+    };
+    setPlans(prev => [stampedPlan, ...prev]);
     if (user) {
       try {
-        await addPlanToFirestore(newPlan);
-        setCloudNotification(`Nuevo plan ${newPlan.name} registrado en PostgreSQL.`);
+        await addPlanToFirestore(stampedPlan, user.uid);
+        setCloudNotification(`Nuevo plan ${stampedPlan.name} registrado en PostgreSQL.`);
         setTimeout(() => setCloudNotification(null), 3000);
       } catch (err) {
         console.error('Error adding plan:', err);
@@ -436,11 +724,16 @@ export default function App() {
 
   const handleAddTerminal = async (newTerminal: TerminalDevice) => {
     if (!isSuperAdmin) return;
-    setTerminals(prev => [...prev, newTerminal]);
+    const stampedTerminal: TerminalDevice = {
+      ...newTerminal,
+      ownerUid: user?.uid,
+      createdAt: newTerminal.createdAt || new Date().toISOString(),
+    };
+    setTerminals(prev => [stampedTerminal, ...prev]);
     if (user) {
       try {
-        await addTerminalToFirestore(newTerminal);
-        setCloudNotification(`Terminal ${newTerminal.name} vinculada en Edge Connector LAN.`);
+        await addTerminalToFirestore(stampedTerminal, user.uid);
+        setCloudNotification(`Terminal ${stampedTerminal.name} vinculada en Edge Connector LAN.`);
         setTimeout(() => setCloudNotification(null), 3000);
       } catch (err) {
         console.error('Error adding terminal:', err);
@@ -453,10 +746,9 @@ export default function App() {
   const handleRestartTerminal = async (id: string) => {
     if (!isSuperAdmin) return;
     setTerminals(prev => prev.map(t => t.id === id ? { ...t, status: 'En línea', lastPingMs: 12 } : t));
-    const term = terminals.find(t => t.id === id);
-    if (term && user) {
+    if (user) {
       try {
-        await updateTerminalInFirestore({ ...term, status: 'En línea', lastPingMs: 12 });
+        await updateTerminalStatusInFirestore(id, 'En línea', 12);
       } catch (err) {
         console.error('Error updating terminal:', err);
         setCloudNotification('No se pudo sincronizar el reinicio de la terminal.');
@@ -467,11 +759,16 @@ export default function App() {
 
   const handleAddInstructor = async (newInstructor: Instructor) => {
     if (!isSuperAdmin) return;
-    setInstructors(prev => [...prev, newInstructor]);
+    const stampedInstructor: Instructor = {
+      ...newInstructor,
+      ownerUid: user?.uid,
+      createdAt: newInstructor.createdAt || new Date().toISOString(),
+    };
+    setInstructors(prev => [stampedInstructor, ...prev]);
     if (user) {
       try {
-        await addInstructorToFirestore(newInstructor);
-        setCloudNotification(`Instructor ${newInstructor.name} registrado en PostgreSQL.`);
+        await addInstructorToFirestore(stampedInstructor, user.uid);
+        setCloudNotification(`Instructor ${stampedInstructor.name} registrado en PostgreSQL.`);
         setTimeout(() => setCloudNotification(null), 3000);
       } catch (err) {
         console.error('Error adding instructor:', err);
@@ -483,10 +780,22 @@ export default function App() {
 
   const handleAddSimulatedAccessEvent = async (ev: AccessEvent) => {
     if (!isSuperAdmin) return;
-    setAccessEvents(prev => [ev, ...prev]);
+    const stampedEvent: AccessEvent = {
+      ...ev,
+      ownerUid: user?.uid,
+      createdAt: ev.createdAt || new Date().toISOString(),
+    };
+    if (!user) {
+      setAccessEvents(prev => [stampedEvent, ...prev]);
+    }
+    setEventStats(prev => prev ? {
+      total: prev.total + 1,
+      approved: prev.approved + (stampedEvent.status === 'APROBADO' ? 1 : 0),
+      rejected: prev.rejected + (stampedEvent.status === 'RECHAZADO' ? 1 : 0),
+    } : prev);
     if (user) {
       try {
-        await addAccessEventToFirestore(ev);
+        await addAccessEventToFirestore(stampedEvent, user.uid);
       } catch (err) {
         console.error('Error adding access event:', err);
         setCloudNotification('No se pudo registrar el evento de acceso en el servidor.');
@@ -501,9 +810,7 @@ export default function App() {
   }
 
   // Render view router with strict role enforcement
-  const activeTab: NavigationTab = canAccessTab(systemUser.role, currentTab)
-    ? currentTab
-    : 'miembros';
+  const activeTab: NavigationTab = resolvedActiveTab;
 
   const renderCurrentView = () => {
     switch (activeTab) {
@@ -517,6 +824,7 @@ export default function App() {
             members={members}
             plans={plans}
             terminals={terminals}
+            memberStats={memberStats}
           />
         );
       case 'ventas':
@@ -529,13 +837,18 @@ export default function App() {
             onUpdateMemberStatus={handleUpdateMemberStatus}
             onDeleteMember={handleDeleteMember}
             searchQuery={searchQuery}
+            memberStats={memberStats}
+            hasMore={Boolean(user) && hasMoreMembers}
+            isLoadingMore={isLoadingMoreMembers}
+            onLoadMore={user ? handleLoadMoreMembers : undefined}
+            onServerFilterChange={user ? handleMemberServerFilterChange : undefined}
           />
         );
       case 'calendar':
         return (
           <GoogleCalendarView
             user={user}
-            onLogin={handleGoogleLogin}
+            onLogin={() => handleGoogleLogin(true)}
             instructors={instructors}
             onOpenGeminiOrganizer={() => handleSelectTab('gemini')}
           />
@@ -568,6 +881,12 @@ export default function App() {
             searchQuery={searchQuery}
             terminalsCount={terminals.length}
             onlineTerminalsCount={terminals.filter(t => t.status === 'En línea').length}
+            eventStats={eventStats}
+            hasMore={Boolean(user) && hasMoreEvents}
+            isLoadingMore={isLoadingMoreEvents}
+            onLoadMore={user ? handleLoadMoreEvents : undefined}
+            onStatusFilterChange={user ? (status) => setAccessStatusFilter(status) : undefined}
+            onRefreshEvents={user ? handleRefreshAccessEvents : undefined}
           />
         );
       case 'terminales':
@@ -596,7 +915,7 @@ export default function App() {
             }}
             onUserDeleted={(deletedId) => {
               if (user && isSuperAdmin) {
-                void deleteSystemUserFromFirestore(deletedId).catch((err) => {
+                void deleteSystemUserFromFirestore(deletedId, user.uid).catch((err) => {
                   console.warn('Error removing user from database:', err);
                 });
               }
@@ -772,7 +1091,7 @@ export default function App() {
               onSystemLogout={handleSystemLogout}
               onOpenUsersManagement={() => handleSelectTab('usuarios')}
               user={user}
-              onLogin={handleGoogleLogin}
+              onLogin={() => handleGoogleLogin(false)}
               onLogout={handleLogout}
               onOpenMigrationModal={() => isSuperAdmin && setShowMigrationModal(true)}
               isSyncing={isSyncing}
@@ -830,7 +1149,7 @@ export default function App() {
                     
                     <div className="flex items-center gap-2.5 w-full sm:w-auto shrink-0 flex-wrap">
                       <button
-                        onClick={handleGoogleLogin}
+                        onClick={() => handleGoogleLogin(false)}
                         className="flex-1 sm:flex-initial px-4 py-2.5 rounded-full bg-[#c3f400] hover:bg-[#abd600] text-[#161e00] font-bold text-xs flex items-center justify-center gap-2 shadow-[0_0_15px_rgba(195,244,0,0.3)] active:scale-95 transition-all"
                       >
                         <LogIn className="w-3.5 h-3.5" />
@@ -861,7 +1180,7 @@ export default function App() {
                       API NestJS, PostgreSQL & Google Calendar en Vivo • <strong className="text-[#c3f400] font-mono">{user.email}</strong>
                     </span>
                     <span className="text-[#c4c9ac] hidden md:inline">
-                      ({members.length} socios, {terminals.length} terminales ZKTeco, {instructors.length} coaches)
+                      ({memberStats ? memberStats.total : members.length} socios, {terminals.length} terminales ZKTeco, {instructors.length} coaches)
                     </span>
                   </div>
                   <div className="flex items-center gap-3 w-full sm:w-auto justify-between sm:justify-end">
@@ -1088,9 +1407,14 @@ export default function App() {
           isOpen={showMigrationModal}
           onClose={() => setShowMigrationModal(false)}
           user={user}
-          onLogin={handleGoogleLogin}
-          onMigrationComplete={() => {
-            setHasFirestoreData(true);
+          onLogin={() => handleGoogleLogin(false)}
+          onMigrationComplete={(created) => {
+            if (created) {
+              setPlans(created.plans);
+              setTerminals(created.terminals);
+              loadedCacheRef.current.plansLoaded = true;
+              loadedCacheRef.current.terminalsLoaded = true;
+            }
           }}
           isCloudConnected={isCloudConnected}
         />
