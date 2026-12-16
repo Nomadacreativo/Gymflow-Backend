@@ -361,9 +361,8 @@ function resolveServerPort(): number {
   return 3000;
 }
 
-async function startServer() {
+export async function createApp() {
   const app = express();
-  const PORT = resolveServerPort();
 
   app.disable('x-powered-by');
   app.set('trust proxy', true);
@@ -961,10 +960,12 @@ Socios: ${gymContext.totalMembers}, Terminales: ${gymContext.terminalsCount}, In
     return res.status(404).json({ error: 'Ruta de API no encontrada.' });
   });
 
-  // Setup Vite development server or production static serving
-  // HMR and Vite WebSockets are explicitly disabled in middleware mode so the
-  // browser never attempts unproxied ws:// or wss:// connections on port 24678.
-  if (process.env.NODE_ENV !== 'production') {
+  // Vercel serves the SPA from its static output directory. This Express
+  // instance is API-only inside the serverless function.
+  // Local development keeps the Vite middleware and standalone static server.
+  if (process.env.VERCEL) {
+    // API routes above are handled by this serverless Express application.
+  } else if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true, hmr: false, ws: false, watch: null },
@@ -1068,9 +1069,21 @@ export class ErrorOverlay extends HTMLElement {}
     return res.status(500).json({ error: 'Error interno del servidor.' });
   });
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Gymflow server running on port ${PORT}`);
-  });
+  return app;
 }
 
-startServer();
+// Standalone local server. Vercel imports createApp() from api/[...path].ts
+// and must not start a second listener inside a serverless invocation.
+if (!process.env.VERCEL) {
+  void createApp()
+    .then((app) => {
+      const port = resolveServerPort();
+      app.listen(port, '0.0.0.0', () => {
+        console.log(`Gymflow server running on port ${port}`);
+      });
+    })
+    .catch((error) => {
+      console.error('Gymflow server failed to start:', error);
+      process.exitCode = 1;
+    });
+}
