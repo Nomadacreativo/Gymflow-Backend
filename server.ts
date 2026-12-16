@@ -1,13 +1,7 @@
 import express, { type Request, type Response, type NextFunction } from 'express';
+import { createClient } from '@supabase/supabase-js';
 import { GoogleGenAI } from '@google/genai';
 import crypto from 'crypto';
-import fs from 'fs';
-import path from 'path';
-import { fileURLToPath } from 'url';
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-
 const GEMINI_MODEL = 'gemini-4-hydrogen';
 const MAX_MESSAGE_LENGTH = 2000;
 const MAX_HISTORY_ITEMS = 6;
@@ -57,12 +51,10 @@ interface AuthenticatedRequest extends Request {
 // SERVER-SIDE PASSWORD HASHING & TOKEN SIGNING
 // ==========================================
 
-const SESSION_SECRET = process.env.SESSION_SECRET?.trim() || crypto.randomBytes(32).toString('hex');
+const SESSION_SECRET = process.env.SESSION_SECRET?.trim() || '';
 const TOKEN_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours
 const MAX_REVOKED_TOKENS = 5000;
 const revokedTokens = new Map<string, number>();
-
-const AUTH_STORE_PATH = path.resolve(__dirname, '.gymflow-users.json');
 
 function hashToken(token: string): string {
   return crypto.createHash('sha256').update(token).digest('hex');
@@ -115,50 +107,49 @@ function createInitialSuperAdmin(): StoredUser {
   };
 }
 
-function loadUsersStore(): StoredUser[] {
-  try {
-    if (fs.existsSync(AUTH_STORE_PATH)) {
-      const raw = fs.readFileSync(AUTH_STORE_PATH, 'utf8');
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed) && parsed.length > 0) {
-        const valid = parsed.filter(
-          (u): u is StoredUser =>
-            Boolean(
-              u &&
-                typeof u.id === 'string' &&
-                typeof u.username === 'string' &&
-                typeof u.passwordHash === 'string' &&
-                typeof u.salt === 'string' &&
-                ALLOWED_ROLES.has(u.role)
-            )
-        );
-        if (valid.some((u) => u.role === 'superadmin' && u.active)) {
-          return valid;
-        }
-      }
-    }
-  } catch (err) {
-    console.warn('Could not load user store, initializing default superadmin:', err instanceof Error ? err.message : 'unknown');
-  }
-  const initial = [createInitialSuperAdmin()];
-  saveUsersStore(initial);
+let authDatabase: ReturnType<typeof createClient> | null = null;
+let usersStore: StoredUser[] = [];
+
+async function loadUsersStore(): Promise<StoredUser[]> {
+  if (!authDatabase) throw new Error('Supabase auth database is not initialized');
+  const { data, error } = await authDatabase
+    .from('gymflow_system_auth')
+    .select('users')
+    .eq('id', 'primary')
+    .maybeSingle();
+
+  if (error) throw new Error(`Could not read Gymflow auth store: ${error.message}`);
+
+  const valid = Array.isArray(data?.users)
+    ? data.users.filter((u: any): u is StoredUser =>
+        Boolean(
+          u &&
+          typeof u.id === 'string' &&
+          typeof u.username === 'string' &&
+          typeof u.passwordHash === 'string' &&
+          typeof u.salt === 'string' &&
+          ALLOWED_ROLES.has(u.role)
+        )
+      )
+    : [];
+
+  if (valid.some((u) => u.role === 'superadmin' && u.active)) return valid;
+
+  const initial = [...valid, createInitialSuperAdmin()];
+  const { error: seedError } = await authDatabase
+    .from('gymflow_system_auth')
+    .upsert({ id: 'primary', users: initial, updated_at: new Date().toISOString() }, { onConflict: 'id' });
+  if (seedError) throw new Error(`Could not initialize Gymflow superadmin: ${seedError.message}`);
   return initial;
 }
 
-function saveUsersStore(users: StoredUser[]): void {
-  try {
-    if (path.dirname(AUTH_STORE_PATH) !== __dirname) {
-      throw new Error('Invalid user store path');
-    }
-    const tempPath = `${AUTH_STORE_PATH}.tmp`;
-    fs.writeFileSync(tempPath, JSON.stringify(users, null, 2), { mode: 0o600 });
-    fs.renameSync(tempPath, AUTH_STORE_PATH);
-  } catch (err) {
-    console.warn('Could not persist user store to disk:', err instanceof Error ? err.message : 'unknown');
-  }
+async function saveUsersStore(users: StoredUser[]): Promise<void> {
+  if (!authDatabase) throw new Error('Supabase auth database is not initialized');
+  const { error } = await authDatabase
+    .from('gymflow_system_auth')
+    .upsert({ id: 'primary', users, updated_at: new Date().toISOString() }, { onConflict: 'id' });
+  if (error) throw new Error(`Could not persist Gymflow auth store: ${error.message}`);
 }
-
-let usersStore: StoredUser[] = loadUsersStore();
 
 function signSessionToken(user: StoredUser): string {
   const payload = {
@@ -236,32 +227,38 @@ function extractBearerToken(req: Request): string | null {
   return match ? match[1] : null;
 }
 
-function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunction) {
-  const token = extractBearerToken(req);
-  if (!token) {
-    return res.status(401).json({ error: 'Se requiere iniciar sesión para continuar.' });
+async function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+  try {
+    const token = extractBearerToken(req);
+    if (!token) {
+      return res.status(401).json({ error: 'Se requiere iniciar sesión para continuar.' });
+    }
+    const verified = verifySessionToken(token);
+    if (!verified) {
+      return res.status(401).json({ error: 'Sesión inválida o expirada. Inicia sesión nuevamente.' });
+    }
+    usersStore = await loadUsersStore();
+    const user = usersStore.find((u) => u.id === verified.uid);
+    if (!user || !user.active || user.tokenVersion !== verified.ver) {
+      return res.status(401).json({ error: 'La sesión ya no es válida o la cuenta fue desactivada.' });
+    }
+    req.authUser = user;
+    req.authToken = token;
+    return next();
+  } catch (error) {
+    console.error('Gymflow authentication lookup failed:', error instanceof Error ? error.message : 'unknown');
+    return res.status(503).json({ error: 'No fue posible validar la sesión temporalmente.' });
   }
-  const verified = verifySessionToken(token);
-  if (!verified) {
-    return res.status(401).json({ error: 'Sesión inválida o expirada. Inicia sesión nuevamente.' });
-  }
-  const user = usersStore.find((u) => u.id === verified.uid);
-  if (!user || !user.active || user.tokenVersion !== verified.ver) {
-    return res.status(401).json({ error: 'La sesión ya no es válida o la cuenta fue desactivada.' });
-  }
-  req.authUser = user;
-  req.authToken = token;
-  next();
 }
 
-function requireSuperAdmin(req: AuthenticatedRequest, res: Response, next: NextFunction) {
-  requireAuth(req, res, () => {
+async function requireSuperAdmin(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+  return requireAuth(req, res, () => {
     if (!req.authUser || req.authUser.role !== 'superadmin') {
       return res.status(403).json({
         error: 'Acceso denegado. Solo el Super Administrador tiene permisos para esta operación.',
       });
     }
-    next();
+    return next();
   });
 }
 
@@ -362,6 +359,16 @@ function resolveServerPort(): number {
 }
 
 export async function createApp() {
+  const supabaseUrl = process.env.SUPABASE_URL?.trim();
+  const supabaseSecretKey = process.env.SUPABASE_SECRET_KEY?.trim();
+  if (!supabaseUrl || !supabaseSecretKey || !SESSION_SECRET) {
+    throw new Error('Missing required server configuration: SUPABASE_URL, SUPABASE_SECRET_KEY or SESSION_SECRET');
+  }
+  authDatabase = createClient(supabaseUrl, supabaseSecretKey, {
+    auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+  });
+  usersStore = await loadUsersStore();
+
   const app = express();
 
   app.disable('x-powered-by');
@@ -472,15 +479,17 @@ export async function createApp() {
     return res.json({ user: toPublicUser(req.authUser!) });
   });
 
-  app.post('/api/auth/logout', requireAuth, (req: AuthenticatedRequest, res) => {
-    if (req.authToken) {
-      revokeToken(req.authToken);
+  app.post('/api/auth/logout', requireAuth, async (req: AuthenticatedRequest, res) => {
+    if (req.authUser) {
+      req.authUser.tokenVersion += 1;
+      req.authUser.updatedAt = new Date().toISOString();
+      await saveUsersStore(usersStore);
     }
     return res.json({ ok: true });
   });
 
   // Super Admin: Change own username & password
-  app.put('/api/auth/credentials', authMutationRateLimit, requireSuperAdmin, (req: AuthenticatedRequest, res) => {
+  app.put('/api/auth/credentials', authMutationRateLimit, requireSuperAdmin, async (req: AuthenticatedRequest, res) => {
     const body = req.body && typeof req.body === 'object' ? req.body : {};
     const currentPassword = typeof body.currentPassword === 'string' ? body.currentPassword : '';
     const newUsername = typeof body.newUsername === 'string' ? body.newUsername.trim().toLowerCase() : '';
@@ -533,7 +542,7 @@ export async function createApp() {
       revokeToken(req.authToken);
     }
 
-    saveUsersStore(usersStore);
+    await saveUsersStore(usersStore);
     const newToken = signSessionToken(currentUser);
 
     return res.json({
@@ -550,7 +559,7 @@ export async function createApp() {
   });
 
   // Super Admin: Create new user profile
-  app.post('/api/users', authMutationRateLimit, requireSuperAdmin, (req, res) => {
+  app.post('/api/users', authMutationRateLimit, requireSuperAdmin, async (req, res) => {
     const body = req.body && typeof req.body === 'object' ? req.body : {};
     const username = typeof body.username === 'string' ? body.username.trim().toLowerCase() : '';
     const password = typeof body.password === 'string' ? body.password : '';
@@ -594,13 +603,13 @@ export async function createApp() {
     };
 
     usersStore.push(newUser);
-    saveUsersStore(usersStore);
+    await saveUsersStore(usersStore);
 
     return res.status(201).json({ user: toPublicUser(newUser) });
   });
 
   // Super Admin: Update existing user profile
-  app.patch('/api/users/:id', authMutationRateLimit, requireSuperAdmin, (req: AuthenticatedRequest, res) => {
+  app.patch('/api/users/:id', authMutationRateLimit, requireSuperAdmin, async (req: AuthenticatedRequest, res) => {
     const targetId = typeof req.params.id === 'string' ? req.params.id.trim() : '';
     const target = usersStore.find((u) => u.id === targetId);
     if (!target) {
@@ -664,13 +673,13 @@ export async function createApp() {
     }
 
     target.updatedAt = new Date().toISOString();
-    saveUsersStore(usersStore);
+    await saveUsersStore(usersStore);
 
     return res.json({ user: toPublicUser(target) });
   });
 
   // Super Admin: Delete user profile
-  app.delete('/api/users/:id', authMutationRateLimit, requireSuperAdmin, (req: AuthenticatedRequest, res) => {
+  app.delete('/api/users/:id', authMutationRateLimit, requireSuperAdmin, async (req: AuthenticatedRequest, res) => {
     const targetId = typeof req.params.id === 'string' ? req.params.id.trim() : '';
     const targetIndex = usersStore.findIndex((u) => u.id === targetId);
     if (targetIndex === -1) {
@@ -688,7 +697,7 @@ export async function createApp() {
     }
 
     usersStore.splice(targetIndex, 1);
-    saveUsersStore(usersStore);
+    await saveUsersStore(usersStore);
 
     return res.json({ ok: true });
   });
