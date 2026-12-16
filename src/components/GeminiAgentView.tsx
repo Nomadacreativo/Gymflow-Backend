@@ -96,6 +96,8 @@ export const GeminiAgentView: React.FC<GeminiAgentViewProps> = ({
       const token = getAuthToken();
       const response = await fetch('/api/gemini/chat', {
         method: 'POST',
+        credentials: 'include',
+        cache: 'no-store',
         headers: {
           'Content-Type': 'application/json',
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
@@ -165,6 +167,8 @@ export const GeminiAgentView: React.FC<GeminiAgentViewProps> = ({
       const token = getAuthToken();
       const res = await fetch('/api/gemini/organize', {
         method: 'POST',
+        credentials: 'include',
+        cache: 'no-store',
         headers: {
           'Content-Type': 'application/json',
           ...(token ? { Authorization: `Bearer ${token}` } : {}),

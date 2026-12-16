@@ -16,11 +16,17 @@ export interface SystemUser {
   id: string;
   username: string;
   displayName: string;
+  email?: string;
   role: UserRole;
   active: boolean;
   mustChangeCredentials?: boolean;
   createdAt: string;
   updatedAt?: string;
+}
+
+export interface SystemUserDbRecord extends SystemUser {
+  passwordHash: string;
+  salt: string;
 }
 
 export interface Member {

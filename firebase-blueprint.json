@@ -5,6 +5,7 @@
       "description": "A gym member.",
       "type": "object",
       "properties": {
+        "id": { "type": "string", "maxLength": 50 },
         "name": { "type": "string", "maxLength": 100 },
         "email": { "type": "string", "maxLength": 100 },
         "avatar": { "type": "string", "maxLength": 1000 },
@@ -23,6 +24,7 @@
       "description": "Log of a member accessing the gym.",
       "type": "object",
       "properties": {
+        "id": { "type": "string", "maxLength": 64 },
         "time": { "type": "string", "maxLength": 20 },
         "memberName": { "type": "string", "maxLength": 100 },
         "memberId": { "type": "string", "maxLength": 50 },
@@ -39,6 +41,7 @@
       "description": "A gym membership plan.",
       "type": "object",
       "properties": {
+        "id": { "type": "string", "maxLength": 64 },
         "name": { "type": "string", "maxLength": 100 },
         "tag": { "type": "string", "maxLength": 50 },
         "isPopular": { "type": "boolean" },
@@ -57,6 +60,7 @@
       "description": "A terminal for gym access.",
       "type": "object",
       "properties": {
+        "id": { "type": "string", "maxLength": 64 },
         "name": { "type": "string", "maxLength": 100 },
         "model": { "type": "string", "maxLength": 50 },
         "zone": { "type": "string", "maxLength": 100 },
@@ -75,6 +79,7 @@
       "description": "A gym instructor.",
       "type": "object",
       "properties": {
+        "id": { "type": "string", "maxLength": 64 },
         "name": { "type": "string", "maxLength": 100 },
         "specialty": { "type": "string", "maxLength": 100 },
         "rating": { "type": "number" },
@@ -94,6 +99,7 @@
       "description": "System notification.",
       "type": "object",
       "properties": {
+        "id": { "type": "string", "maxLength": 64 },
         "type": { "type": "string", "maxLength": 50 },
         "title": { "type": "string", "maxLength": 100 },
         "description": { "type": "string", "maxLength": 500 },
@@ -110,15 +116,41 @@
       "properties": {
         "role": { "type": "string", "enum": ["superadmin", "admin", "user"] },
         "active": { "type": "boolean" },
-        "email": { "type": "string", "maxLength": 100 }
+        "email": { "type": "string", "maxLength": 100 },
+        "username": { "type": "string", "maxLength": 40 },
+        "displayName": { "type": "string", "maxLength": 80 },
+        "updatedAt": { "type": "string", "maxLength": 50 }
       },
-      "required": ["role", "active"]
+      "required": ["role", "active", "email"]
+    },
+    "SystemUser": {
+      "title": "System User",
+      "description": "Registered back-office account with scrypt password hash and role permissions (Super Admin only).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "username": { "type": "string", "maxLength": 40 },
+        "displayName": { "type": "string", "maxLength": 80 },
+        "email": { "type": "string", "maxLength": 100 },
+        "role": { "type": "string", "enum": ["superadmin", "admin", "user"] },
+        "active": { "type": "boolean" },
+        "mustChangeCredentials": { "type": "boolean" },
+        "passwordHash": { "type": "string", "maxLength": 256 },
+        "salt": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "maxLength": 50 },
+        "updatedAt": { "type": "string", "maxLength": 50 }
+      },
+      "required": ["id", "username", "displayName", "role", "active", "passwordHash", "salt", "createdAt"]
     }
   },
   "firestore": {
     "admins/{adminId}": {
       "schema": { "$ref": "#/entities/AdminProfile" },
-      "description": "Server-managed RBAC role assignments for authenticated staff"
+      "description": "RBAC role assignments for authenticated Google staff accounts"
+    },
+    "systemUsers/{userId}": {
+      "schema": { "$ref": "#/entities/SystemUser" },
+      "description": "Registered back-office accounts (Super Admin and staff profiles with scrypt password hashes)"
     },
     "members/{memberId}": {
       "schema": { "$ref": "#/entities/Member" },

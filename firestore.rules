@@ -84,6 +84,14 @@ service cloud.firestore {
       return isRequiredString(data, field, maxLen) && data[field].matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$');
     }
 
+    function isOptionalEmail(data, field, maxLen) {
+      return !(field in data) || (
+        data[field] is string
+        && data[field].size() <= maxLen
+        && (data[field].size() == 0 || data[field].matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$'))
+      );
+    }
+
     function isOptionalHttpsUrl(data, field, maxLen) {
       return !(field in data) || (
         data[field] is string
@@ -106,6 +114,40 @@ service cloud.firestore {
     // ==========================================
     // ENTITY VALIDATION BLUEPRINTS
     // ==========================================
+
+    function isValidAdminProfile(data) {
+      return data.keys().hasAll(['role', 'active', 'email'])
+        && data.keys().hasOnly([
+          'role', 'active', 'email', 'username', 'displayName', 'updatedAt'
+        ])
+        && (data.role in ['superadmin', 'admin', 'user'])
+        && (data.active is bool)
+        && isRequiredEmail(data, 'email', 100)
+        && isOptionalString(data, 'username', 40)
+        && isOptionalString(data, 'displayName', 80)
+        && isOptionalString(data, 'updatedAt', 50);
+    }
+
+    function isValidSystemUser(data) {
+      return data.keys().hasAll([
+          'id', 'username', 'displayName', 'role', 'active', 'passwordHash', 'salt', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'username', 'displayName', 'email', 'role', 'active',
+          'mustChangeCredentials', 'passwordHash', 'salt', 'createdAt', 'updatedAt'
+        ])
+        && isRequiredString(data, 'id', 64)
+        && isRequiredString(data, 'username', 40)
+        && isRequiredString(data, 'displayName', 80)
+        && isOptionalEmail(data, 'email', 100)
+        && (data.role in ['superadmin', 'admin', 'user'])
+        && (data.active is bool)
+        && (!('mustChangeCredentials' in data) || data.mustChangeCredentials is bool)
+        && isRequiredString(data, 'passwordHash', 256)
+        && isRequiredString(data, 'salt', 128)
+        && isRequiredString(data, 'createdAt', 50)
+        && isOptionalString(data, 'updatedAt', 50);
+    }
 
     function isValidMember(data) {
       return data.keys().hasAll(['name', 'email', 'plan', 'status'])
@@ -222,11 +264,40 @@ service cloud.firestore {
     // COLLECTION ACCESS RULES (DENIAL-OF-WALLET ORDER)
     // ==========================================
 
-    // Admin roster (self-read or Super Admin audit; client writes permanently blocked)
+    // Admin roster (Super Admin self-bootstrap registration & audit; non-superadmin writes blocked)
     match /admins/{adminId} {
       allow get: if hasVerifiedEmail() && isValidId(adminId) && (request.auth.uid == adminId || isSuperAdmin());
       allow list: if hasVerifiedEmail() && isSuperAdmin();
-      allow create, update, delete: if false;
+      allow create: if hasVerifiedEmail()
+        && isValidId(adminId)
+        && isValidAdminProfile(incoming())
+        && isBootstrapSuperAdmin()
+        && adminId == request.auth.uid
+        && incoming().role == 'superadmin'
+        && incoming().active == true
+        && incoming().email == request.auth.token.email;
+      allow update: if hasVerifiedEmail()
+        && isValidId(adminId)
+        && isValidAdminProfile(incoming())
+        && isBootstrapSuperAdmin()
+        && adminId == request.auth.uid
+        && incoming().role == 'superadmin'
+        && incoming().active == true
+        && incoming().email == request.auth.token.email
+        && affectedKeys().hasOnly(['role', 'active', 'email', 'username', 'displayName', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // Registered system users & hashed Super Admin credentials (strictly Super Admin only)
+    match /systemUsers/{userId} {
+      allow get: if hasVerifiedEmail() && isValidId(userId) && isSuperAdmin();
+      allow list: if hasVerifiedEmail() && isSuperAdmin();
+      allow create: if hasVerifiedEmail() && isValidId(userId) && isValidSystemUser(incoming()) && isSuperAdmin();
+      allow update: if hasVerifiedEmail() && isValidId(userId) && isValidSystemUser(incoming()) && isSuperAdmin() && affectedKeys().hasOnly([
+        'id', 'username', 'displayName', 'email', 'role', 'active',
+        'mustChangeCredentials', 'passwordHash', 'salt', 'createdAt', 'updatedAt'
+      ]);
+      allow delete: if hasVerifiedEmail() && isValidId(userId) && isSuperAdmin();
     }
 
     // Connection health check sentinel (single-doc get only)

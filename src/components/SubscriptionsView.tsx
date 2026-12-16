@@ -9,18 +9,30 @@ import {
   Star,
   Lock
 } from 'lucide-react';
-import { PlanItem } from '../types';
+import { Member, PlanItem } from '../types';
 import { clampText, generateSecureId } from '../lib/security';
 
 interface SubscriptionsViewProps {
   plans: PlanItem[];
+  members?: Member[];
   onUpdatePlan: (updatedPlan: PlanItem) => void;
   onAddNewPlan: (newPlan: PlanItem) => void;
   readOnly?: boolean;
 }
 
+function getMonthlyEquivalent(plan: PlanItem): number {
+  const price = Number(plan.price) || 0;
+  const period = (plan.period || '').toLowerCase();
+  if (period.includes('año') || period.includes('anual')) return price / 12;
+  if (period.includes('trimestre') || period.includes('trimestral')) return price / 3;
+  if (period.includes('semestre') || period.includes('semestral')) return price / 6;
+  if (period.includes('bimestre') || period.includes('bimestral')) return price / 2;
+  return price;
+}
+
 export const SubscriptionsView: React.FC<SubscriptionsViewProps> = ({
   plans,
+  members = [],
   onUpdatePlan,
   onAddNewPlan,
   readOnly = false,
@@ -66,6 +78,20 @@ export const SubscriptionsView: React.FC<SubscriptionsViewProps> = ({
       setEditingPlan(null);
     }
   };
+
+  // Real-time plan membership counts & MRR computed from live members + plans
+  const activeMembersList = members.filter((m) => m.status === 'Activo');
+  const planMetrics = plans.map((plan) => {
+    const planKey = (plan.name || '').trim().toLowerCase();
+    const matchedActive = activeMembersList.filter(
+      (m) => (m.plan || '').trim().toLowerCase() === planKey
+    ).length;
+    const count = members.length > 0 ? matchedActive : plan.activeMembers || 0;
+    const monthlyMrr = Math.round(count * getMonthlyEquivalent(plan));
+    return { plan, count, monthlyMrr };
+  });
+  const totalMrr = planMetrics.reduce((sum, item) => sum + item.monthlyMrr, 0);
+  const totalActiveInPlans = planMetrics.reduce((sum, item) => sum + item.count, 0);
 
   return (
     <div className="flex flex-col w-full gap-6 animate-in fade-in duration-300">
@@ -173,7 +199,9 @@ export const SubscriptionsView: React.FC<SubscriptionsViewProps> = ({
                 <div className="pt-4 border-t border-[#35007f]/40 flex justify-between items-center relative z-10 mt-auto">
                   <div className="flex flex-col">
                     <span className="text-[10px] uppercase tracking-wider text-[#c4c9ac] font-bold">Miembros Activos</span>
-                    <span className="font-headline text-lg text-white">{plan.activeMembers}</span>
+                    <span className="font-headline text-lg text-white">
+                      {planMetrics.find((pm) => pm.plan.id === plan.id)?.count ?? 0}
+                    </span>
                   </div>
                   {!readOnly && (
                     <button
@@ -204,78 +232,60 @@ export const SubscriptionsView: React.FC<SubscriptionsViewProps> = ({
           <div className="bg-[#140039] text-white rounded-3xl p-6 md:p-8 flex flex-col gap-4 border border-[#35007f] shadow-xl relative overflow-hidden group">
             <div className="absolute top-0 right-0 w-48 h-48 bg-[#c3f400]/10 rounded-full blur-3xl pointer-events-none" />
             
-            <div className="flex justify-between items-start">
+            <div className="flex justify-between items-start gap-2">
               <span className="text-[10px] uppercase tracking-widest text-[#c4c9ac] font-bold">
                 MRR Total (Mensual Recurrente)
               </span>
-              <div className="flex items-center text-[#c3f400] bg-[#c3f400]/15 px-2.5 py-0.5 rounded-full text-xs font-bold border border-[#c3f400]/40">
-                <TrendingUp className="w-3 h-3 mr-1" />
-                <span>+8.4%</span>
+              <div className="flex items-center text-[#c3f400] bg-[#c3f400]/15 px-2.5 py-0.5 rounded-full text-xs font-bold border border-[#c3f400]/40 shrink-0">
+                <span>{totalActiveInPlans} activos</span>
               </div>
             </div>
 
             <div className="flex items-baseline gap-2">
               <span className="font-headline text-3xl md:text-4xl text-white tracking-tight">
-                $874,500 <span className="text-xs font-normal text-[#c4c9ac]">MXN</span>
+                ${totalMrr.toLocaleString('es-MX')} <span className="text-xs font-normal text-[#c4c9ac]">MXN</span>
               </span>
             </div>
 
-            {/* Sparkline Curve */}
-            <div className="w-full h-20 mt-1">
-              <svg className="w-full h-full overflow-visible" viewBox="0 0 100 30" preserveAspectRatio="none">
-                <defs>
-                  <linearGradient id="planSparkGradNoir" x1="0" x2="0" y1="0" y2="1">
-                    <stop offset="0%" stopColor="#c3f400" stopOpacity="0.3" />
-                    <stop offset="100%" stopColor="#c3f400" stopOpacity="0" />
-                  </linearGradient>
-                </defs>
-                <path
-                  d="M0,25 L10,22 L20,24 L30,18 L40,20 L50,12 L60,15 L70,8 L80,10 L90,4 L100,2 L100,30 L0,30 Z"
-                  fill="url(#planSparkGradNoir)"
-                />
-                <path
-                  d="M0,25 L10,22 L20,24 L30,18 L40,20 L50,12 L60,15 L70,8 L80,10 L90,4 L100,2"
-                  fill="none"
-                  stroke="#c3f400"
-                  strokeWidth="2.5"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-                <circle cx="100" cy="2" r="3" fill="#c3f400" />
-              </svg>
-            </div>
+            <p className="text-xs text-[#c4c9ac]">
+              {totalMrr > 0
+                ? 'Calculado en tiempo real según socios activos por plan.'
+                : 'Registra socios activos para calcular el MRR recurrente por plan.'}
+            </p>
 
             {/* Distribution breakdown */}
             <div className="space-y-3 pt-4 border-t border-[#35007f] text-xs">
-              <div>
-                <div className="flex justify-between items-center mb-1">
-                  <span className="text-[#eaddff] font-medium">Trimestral Héroe (45%)</span>
-                  <span className="font-bold text-white">$393,525 MXN</span>
-                </div>
-                <div className="w-full bg-[#290065] h-2 rounded-full overflow-hidden">
-                  <div className="bg-[#c3f400] h-full rounded-full w-[45%] shadow-[0_0_6px_#c3f400]" />
-                </div>
-              </div>
-
-              <div>
-                <div className="flex justify-between items-center mb-1">
-                  <span className="text-[#eaddff] font-medium">Mensual Básico (33%)</span>
-                  <span className="font-bold text-white">$288,585 MXN</span>
-                </div>
-                <div className="w-full bg-[#290065] h-2 rounded-full overflow-hidden">
-                  <div className="bg-[#abd600] h-full rounded-full w-[33%]" />
-                </div>
-              </div>
-
-              <div>
-                <div className="flex justify-between items-center mb-1">
-                  <span className="text-[#eaddff] font-medium">Titanio Anual (22%)</span>
-                  <span className="font-bold text-white">$192,390 MXN</span>
-                </div>
-                <div className="w-full bg-[#290065] h-2 rounded-full overflow-hidden">
-                  <div className="bg-[#ffffff] h-full rounded-full w-[22%]" />
-                </div>
-              </div>
+              {planMetrics.length === 0 ? (
+                <p className="text-[#c4c9ac] text-xs">No hay planes configurados en el catálogo.</p>
+              ) : (
+                planMetrics.map(({ plan, count, monthlyMrr }, idx) => {
+                  const pct = totalMrr > 0 ? Math.round((monthlyMrr / totalMrr) * 100) : 0;
+                  const barColor =
+                    idx === 0
+                      ? 'bg-[#c3f400] shadow-[0_0_6px_#c3f400]'
+                      : idx === 1
+                      ? 'bg-[#00E5FF]'
+                      : 'bg-[#eaddff]';
+                  return (
+                    <div key={plan.id}>
+                      <div className="flex justify-between items-center mb-1 gap-2">
+                        <span className="text-[#eaddff] font-medium truncate">
+                          {plan.name} ({pct}% • {count})
+                        </span>
+                        <span className="font-bold text-white font-mono shrink-0">
+                          ${monthlyMrr.toLocaleString('es-MX')} MXN
+                        </span>
+                      </div>
+                      <div className="w-full bg-[#290065] h-2 rounded-full overflow-hidden">
+                        <div
+                          className={`${barColor} h-full rounded-full transition-all duration-300`}
+                          style={{ width: `${pct}%` }}
+                        />
+                      </div>
+                    </div>
+                  );
+                })
+              )}
             </div>
           </div>
         </div>

@@ -1,4 +1,4 @@
-import { SystemUser, UserRole } from '../types';
+import { SystemUser, SystemUserDbRecord, UserRole } from '../types';
 
 // In-memory session token store (never persisted in localStorage or sessionStorage)
 let activeAuthToken: string | null = null;
@@ -27,12 +27,19 @@ async function fetchWithTimeout(input: string, init: RequestInit): Promise<Respo
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), AUTH_REQUEST_TIMEOUT_MS);
   try {
-    return await fetch(input, { ...init, signal: controller.signal });
+    return await fetch(input, {
+      credentials: 'include',
+      cache: 'no-store',
+      ...init,
+      signal: controller.signal,
+    });
   } catch (err) {
     if (err instanceof Error && err.name === 'AbortError') {
       throw new Error('La conexión tardó demasiado. Verifica tu red e intenta nuevamente.');
     }
-    throw new Error('No se pudo conectar con el servidor de autenticación. Intenta de nuevo en unos momentos.');
+    throw new Error(
+      'No se pudo conectar con el servidor de autenticación. Recarga la página e intenta de nuevo.'
+    );
   } finally {
     clearTimeout(timeoutId);
   }
@@ -53,8 +60,10 @@ async function parseJsonResponse<T>(res: Response, fallbackError: string): Promi
     throw new Error(fallbackError);
   }
 
-  if (!data || typeof data !== 'object') {
-    throw new Error('El servidor devolvió una respuesta inesperada. Recarga la página e intenta nuevamente.');
+  if (res.redirected || contentType.includes('text/html') || !data || typeof data !== 'object') {
+    throw new Error(
+      'La sesión de vista previa expiró o devolvió una respuesta inesperada. Recarga la página e intenta iniciar sesión nuevamente.'
+    );
   }
 
   return data as T;
@@ -92,6 +101,37 @@ export async function loginWithCredentials(
   }
   activeAuthToken = data.token;
   return data;
+}
+
+export async function loginWithGoogleIdToken(
+  idToken: string
+): Promise<{ token: string; user: SystemUser }> {
+  const res = await fetchWithTimeout('/api/auth/google', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({ idToken }),
+  });
+  const data = await parseJsonResponse<{ token: string; user: SystemUser }>(
+    res,
+    'No se pudo validar tu inicio de sesión con Google.'
+  );
+  if (!data.token || !data.user || !data.user.id) {
+    throw new Error('No se recibió una sesión válida del servidor. Intenta nuevamente.');
+  }
+  activeAuthToken = data.token;
+  return data;
+}
+
+export async function fetchSystemUsersDbRecords(): Promise<SystemUserDbRecord[]> {
+  const res = await fetchWithTimeout('/api/auth/system-users-sync', {
+    method: 'GET',
+    headers: buildAuthHeaders(),
+  });
+  const data = await parseJsonResponse<{ users: SystemUserDbRecord[] }>(
+    res,
+    'No se pudieron obtener los registros de usuarios para sincronización.'
+  );
+  return data.users;
 }
 
 export async function logoutSession(): Promise<void> {
@@ -144,6 +184,7 @@ export async function createSystemUser(params: {
   username: string;
   password: string;
   displayName: string;
+  email?: string;
   role: UserRole;
 }): Promise<SystemUser> {
   const res = await fetchWithTimeout('/api/users', {
@@ -163,6 +204,7 @@ export async function updateSystemUser(
   params: {
     username?: string;
     displayName?: string;
+    email?: string;
     role?: UserRole;
     password?: string;
     active?: boolean;

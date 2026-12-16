@@ -22,11 +22,33 @@ const ALLOWED_ACTION_TYPES = new Set([
 type UserRole = 'superadmin' | 'admin' | 'user';
 const ALLOWED_ROLES = new Set<UserRole>(['superadmin', 'admin', 'user']);
 const USERNAME_REGEX = /^[a-zA-Z0-9._-]{3,40}$/;
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const BOOTSTRAP_SUPERADMIN_EMAIL = 'inoxone.art@gmail.com';
+const GOOGLE_SECURETOKEN_CERTS_URL =
+  'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
+
+function resolveFirebaseProjectId(): string {
+  try {
+    const configPath = path.resolve(__dirname, 'firebase-applet-config.json');
+    if (fs.existsSync(configPath)) {
+      const parsed = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+      if (parsed && typeof parsed.projectId === 'string' && parsed.projectId.trim()) {
+        return parsed.projectId.trim();
+      }
+    }
+  } catch {
+    // Fallback below
+  }
+  return process.env.FIREBASE_PROJECT_ID?.trim() || 'gen-lang-client-0329551847';
+}
+
+const FIREBASE_PROJECT_ID = resolveFirebaseProjectId();
 
 interface StoredUser {
   id: string;
   username: string;
   displayName: string;
+  email?: string;
   role: UserRole;
   passwordHash: string;
   salt: string;
@@ -41,9 +63,24 @@ interface PublicUser {
   id: string;
   username: string;
   displayName: string;
+  email?: string;
   role: UserRole;
   active: boolean;
   mustChangeCredentials: boolean;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+interface SystemUserDbRecord {
+  id: string;
+  username: string;
+  displayName: string;
+  email?: string;
+  role: UserRole;
+  active: boolean;
+  mustChangeCredentials: boolean;
+  passwordHash: string;
+  salt: string;
   createdAt: string;
   updatedAt?: string;
 }
@@ -89,11 +126,28 @@ function toPublicUser(user: StoredUser): PublicUser {
     id: user.id,
     username: user.username,
     displayName: user.displayName,
+    ...(user.email ? { email: user.email } : {}),
     role: user.role,
     active: user.active,
     mustChangeCredentials: user.mustChangeCredentials,
     createdAt: user.createdAt,
     updatedAt: user.updatedAt,
+  };
+}
+
+function toDbSyncRecord(user: StoredUser): SystemUserDbRecord {
+  return {
+    id: user.id,
+    username: user.username,
+    displayName: user.displayName,
+    ...(user.email ? { email: user.email } : {}),
+    role: user.role,
+    active: user.active,
+    mustChangeCredentials: user.mustChangeCredentials,
+    passwordHash: user.passwordHash,
+    salt: user.salt,
+    createdAt: user.createdAt,
+    ...(user.updatedAt ? { updatedAt: user.updatedAt } : {}),
   };
 }
 
@@ -105,11 +159,12 @@ function createInitialSuperAdmin(): StoredUser {
     id: 'usr_superadmin_01',
     username: initialUsername,
     displayName: 'Super Administrador',
+    email: BOOTSTRAP_SUPERADMIN_EMAIL,
     role: 'superadmin',
     passwordHash: hash,
     salt,
     active: true,
-    mustChangeCredentials: initialUsername === 'admin' && initialPassword === 'admin',
+    mustChangeCredentials: initialUsername === 'admin' && initialPassword.toLowerCase() === 'admin',
     tokenVersion: 1,
     createdAt: new Date().toISOString(),
   };
@@ -121,18 +176,44 @@ function loadUsersStore(): StoredUser[] {
       const raw = fs.readFileSync(AUTH_STORE_PATH, 'utf8');
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed) && parsed.length > 0) {
-        const valid = parsed.filter(
-          (u): u is StoredUser =>
-            Boolean(
-              u &&
-                typeof u.id === 'string' &&
-                typeof u.username === 'string' &&
-                typeof u.passwordHash === 'string' &&
-                typeof u.salt === 'string' &&
-                ALLOWED_ROLES.has(u.role)
-            )
-        );
+        let modified = false;
+        const valid = parsed
+          .filter(
+            (u): u is Partial<StoredUser> & Pick<StoredUser, 'id' | 'username' | 'passwordHash' | 'salt' | 'role'> =>
+              Boolean(
+                u &&
+                  typeof u.id === 'string' &&
+                  typeof u.username === 'string' &&
+                  typeof u.passwordHash === 'string' &&
+                  typeof u.salt === 'string' &&
+                  ALLOWED_ROLES.has(u.role)
+              )
+          )
+          .map((u): StoredUser => {
+            const rawEmail = typeof u.email === 'string' ? u.email.trim().toLowerCase() : '';
+            let email = rawEmail && EMAIL_REGEX.test(rawEmail) ? rawEmail : undefined;
+            if (!email && u.id === 'usr_superadmin_01' && u.role === 'superadmin') {
+              email = BOOTSTRAP_SUPERADMIN_EMAIL;
+              modified = true;
+            }
+            return {
+              id: u.id,
+              username: u.username.trim().toLowerCase(),
+              displayName:
+                typeof u.displayName === 'string' && u.displayName.trim() ? u.displayName.trim() : u.username,
+              ...(email ? { email } : {}),
+              role: u.role,
+              passwordHash: u.passwordHash,
+              salt: u.salt,
+              active: u.active !== false,
+              mustChangeCredentials: Boolean(u.mustChangeCredentials),
+              tokenVersion: typeof u.tokenVersion === 'number' && Number.isFinite(u.tokenVersion) ? u.tokenVersion : 1,
+              createdAt: typeof u.createdAt === 'string' ? u.createdAt : new Date().toISOString(),
+              updatedAt: typeof u.updatedAt === 'string' ? u.updatedAt : undefined,
+            };
+          });
         if (valid.some((u) => u.role === 'superadmin' && u.active)) {
+          if (modified) saveUsersStore(valid);
           return valid;
         }
       }
@@ -266,6 +347,111 @@ function requireSuperAdmin(req: AuthenticatedRequest, res: Response, next: NextF
 }
 
 // ==========================================
+// FIREBASE / GOOGLE ID TOKEN VERIFICATION (RS256)
+// ==========================================
+
+let cachedGoogleCerts: Record<string, string> = {};
+let cachedGoogleCertsExpiresAt = 0;
+
+async function fetchGooglePublicCerts(forceRefresh = false): Promise<Record<string, string>> {
+  const now = Date.now();
+  if (!forceRefresh && cachedGoogleCertsExpiresAt > now && Object.keys(cachedGoogleCerts).length > 0) {
+    return cachedGoogleCerts;
+  }
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 8000);
+  try {
+    const res = await fetch(GOOGLE_SECURETOKEN_CERTS_URL, {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+    const certs = (await res.json()) as Record<string, string>;
+    const cacheControl = res.headers.get('cache-control') || '';
+    const maxAgeMatch = cacheControl.match(/max-age=(\d+)/i);
+    const ttlSeconds = maxAgeMatch ? Math.min(86400, Math.max(300, Number(maxAgeMatch[1]))) : 3600;
+    cachedGoogleCerts = certs;
+    cachedGoogleCertsExpiresAt = now + ttlSeconds * 1000;
+    return certs;
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+interface VerifiedGoogleIdentity {
+  uid: string;
+  email: string;
+  name?: string;
+}
+
+async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedGoogleIdentity | null> {
+  if (!idToken || typeof idToken !== 'string' || idToken.length > 8192) return null;
+  const parts = idToken.split('.');
+  if (parts.length !== 3) return null;
+  const [encodedHeader, encodedPayload, encodedSignature] = parts;
+
+  let header: Record<string, unknown>;
+  let payload: Record<string, unknown>;
+  try {
+    header = JSON.parse(Buffer.from(encodedHeader, 'base64url').toString('utf8'));
+    payload = JSON.parse(Buffer.from(encodedPayload, 'base64url').toString('utf8'));
+  } catch {
+    return null;
+  }
+
+  if (header.alg !== 'RS256' || typeof header.kid !== 'string' || !header.kid) {
+    return null;
+  }
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const expectedIssuer = `https://securetoken.google.com/${FIREBASE_PROJECT_ID}`;
+  if (
+    payload.aud !== FIREBASE_PROJECT_ID ||
+    payload.iss !== expectedIssuer ||
+    typeof payload.sub !== 'string' ||
+    payload.sub.length === 0 ||
+    payload.sub.length > 128 ||
+    typeof payload.exp !== 'number' ||
+    payload.exp <= nowSec ||
+    typeof payload.iat !== 'number' ||
+    payload.iat > nowSec + 300 ||
+    typeof payload.email !== 'string' ||
+    payload.email_verified !== true
+  ) {
+    return null;
+  }
+
+  let certs = await fetchGooglePublicCerts(false);
+  let pem = certs[header.kid];
+  if (!pem) {
+    certs = await fetchGooglePublicCerts(true);
+    pem = certs[header.kid];
+  }
+  if (!pem || typeof pem !== 'string') return null;
+
+  const verifier = crypto.createVerify('RSA-SHA256');
+  verifier.update(`${encodedHeader}.${encodedPayload}`);
+  verifier.end();
+
+  const signature = Buffer.from(encodedSignature, 'base64url');
+  const isValidSig = verifier.verify(pem, signature);
+  if (!isValidSig) return null;
+
+  const normalizedEmail = payload.email.trim().toLowerCase();
+  if (!EMAIL_REGEX.test(normalizedEmail)) return null;
+
+  return {
+    uid: payload.sub,
+    email: normalizedEmail,
+    name: typeof payload.name === 'string' ? sanitizeInlineText(payload.name, 80) : undefined,
+  };
+}
+
+// ==========================================
 // INPUT SANITIZATION & RATE LIMITING
 // ==========================================
 
@@ -386,11 +572,6 @@ async function startServer() {
   // Strict JSON payload size limit
   app.use(express.json({ limit: '100kb' }));
 
-  const loginRateLimit = createRateLimiter(
-    30,
-    5 * 60_000,
-    'Demasiados intentos de inicio de sesión. Espera unos minutos e intenta nuevamente.'
-  );
   const authMutationRateLimit = createRateLimiter(
     20,
     5 * 60_000,
@@ -434,7 +615,48 @@ async function startServer() {
     return res.json({ requiresInitialSetup });
   });
 
-  app.post('/api/auth/login', loginRateLimit, (req, res) => {
+  const failedLoginAttempts = new Map<string, number[]>();
+  const LOGIN_FAIL_LIMIT = 15;
+  const LOGIN_FAIL_WINDOW_MS = 5 * 60_000;
+
+  function getClientKey(req: Request): string {
+    return (req.ip || req.socket.remoteAddress || 'unknown').slice(0, 64);
+  }
+
+  function isLoginRateLimited(clientKey: string): boolean {
+    const now = Date.now();
+    const recent = (failedLoginAttempts.get(clientKey) || []).filter((ts) => now - ts < LOGIN_FAIL_WINDOW_MS);
+    if (recent.length === 0) {
+      failedLoginAttempts.delete(clientKey);
+      return false;
+    }
+    failedLoginAttempts.set(clientKey, recent);
+    return recent.length >= LOGIN_FAIL_LIMIT;
+  }
+
+  function recordFailedLogin(clientKey: string): void {
+    const now = Date.now();
+    const recent = (failedLoginAttempts.get(clientKey) || []).filter((ts) => now - ts < LOGIN_FAIL_WINDOW_MS);
+    recent.push(now);
+    failedLoginAttempts.set(clientKey, recent);
+    if (failedLoginAttempts.size > 1000) {
+      for (const [key, list] of failedLoginAttempts.entries()) {
+        if (list.every((ts) => now - ts >= LOGIN_FAIL_WINDOW_MS)) {
+          failedLoginAttempts.delete(key);
+        }
+      }
+    }
+  }
+
+  app.post('/api/auth/login', (req, res) => {
+    const clientKey = getClientKey(req);
+    if (isLoginRateLimited(clientKey)) {
+      res.setHeader('Retry-After', String(Math.ceil(LOGIN_FAIL_WINDOW_MS / 1000)));
+      return res.status(429).json({
+        error: 'Demasiados intentos fallidos de inicio de sesión. Espera unos minutos e intenta nuevamente.',
+      });
+    }
+
     const body = req.body && typeof req.body === 'object' ? req.body : {};
     const username = typeof body.username === 'string' ? body.username.trim().toLowerCase() : '';
     const password = typeof body.password === 'string' ? body.password : '';
@@ -447,14 +669,21 @@ async function startServer() {
     let passwordMatches = false;
     if (user) {
       passwordMatches = verifyPassword(password, user.passwordHash, user.salt);
-      if (!passwordMatches && user.mustChangeCredentials && password.trim() !== password) {
-        passwordMatches = verifyPassword(password.trim(), user.passwordHash, user.salt);
+      if (!passwordMatches && user.mustChangeCredentials) {
+        const trimmed = password.trim();
+        if (trimmed && trimmed !== password) {
+          passwordMatches = verifyPassword(trimmed, user.passwordHash, user.salt);
+        }
+        if (!passwordMatches && trimmed.toLowerCase() === 'admin') {
+          passwordMatches = verifyPassword('admin', user.passwordHash, user.salt);
+        }
       }
     } else {
       verifyPassword(password, DUMMY_CREDENTIALS.hash, DUMMY_CREDENTIALS.salt);
     }
 
     if (!user || !passwordMatches) {
+      recordFailedLogin(clientKey);
       return res.status(401).json({ error: 'Usuario o contraseña incorrectos.' });
     }
 
@@ -462,6 +691,72 @@ async function startServer() {
       return res.status(403).json({ error: 'Esta cuenta se encuentra desactivada. Contacta al Super Administrador.' });
     }
 
+    failedLoginAttempts.delete(clientKey);
+    const token = signSessionToken(user);
+    return res.json({
+      token,
+      user: toPublicUser(user),
+    });
+  });
+
+  // Google Sign-In verification & session issuance
+  app.post('/api/auth/google', async (req, res) => {
+    const clientKey = getClientKey(req);
+    if (isLoginRateLimited(clientKey)) {
+      res.setHeader('Retry-After', String(Math.ceil(LOGIN_FAIL_WINDOW_MS / 1000)));
+      return res.status(429).json({
+        error: 'Demasiados intentos fallidos de inicio de sesión. Espera unos minutos e intenta nuevamente.',
+      });
+    }
+
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const idToken = typeof body.idToken === 'string' ? body.idToken.trim() : '';
+    if (!idToken) {
+      return res.status(400).json({ error: 'Token de autenticación de Google requerido.' });
+    }
+
+    let verified: VerifiedGoogleIdentity | null = null;
+    try {
+      verified = await verifyFirebaseIdToken(idToken);
+    } catch (err) {
+      console.warn('Error verifying Google ID token:', err instanceof Error ? err.message : 'unknown');
+      return res.status(503).json({
+        error: 'No se pudo verificar la firma de Google en este momento. Intenta nuevamente.',
+      });
+    }
+
+    if (!verified) {
+      recordFailedLogin(clientKey);
+      return res.status(401).json({
+        error: 'La sesión de Google no es válida o expiró. Intenta iniciar sesión nuevamente.',
+      });
+    }
+
+    let user = usersStore.find((u) => u.email && u.email.toLowerCase() === verified!.email);
+
+    if (!user && verified.email === BOOTSTRAP_SUPERADMIN_EMAIL) {
+      user = usersStore.find((u) => u.id === 'usr_superadmin_01' || u.role === 'superadmin');
+      if (user) {
+        user.email = BOOTSTRAP_SUPERADMIN_EMAIL;
+        user.updatedAt = new Date().toISOString();
+        saveUsersStore(usersStore);
+      }
+    }
+
+    if (!user) {
+      recordFailedLogin(clientKey);
+      return res.status(403).json({
+        error: `La cuenta ${verified.email} no está registrada en el sistema. Solicita al Super Administrador que autorice tu correo.`,
+      });
+    }
+
+    if (!user.active) {
+      return res.status(403).json({
+        error: 'Esta cuenta se encuentra desactivada. Contacta al Super Administrador.',
+      });
+    }
+
+    failedLoginAttempts.delete(clientKey);
     const token = signSessionToken(user);
     return res.json({
       token,
@@ -471,6 +766,13 @@ async function startServer() {
 
   app.get('/api/auth/me', requireAuth, (req: AuthenticatedRequest, res) => {
     return res.json({ user: toPublicUser(req.authUser!) });
+  });
+
+  // Super Admin: Fetch hashed user records for syncing into persistent database
+  app.get('/api/auth/system-users-sync', requireSuperAdmin, (_req, res) => {
+    return res.json({
+      users: usersStore.map(toDbSyncRecord),
+    });
   });
 
   app.post('/api/auth/logout', requireAuth, (req: AuthenticatedRequest, res) => {
@@ -490,7 +792,11 @@ async function startServer() {
 
     const currentUser = req.authUser!;
 
-    if (!currentPassword || !verifyPassword(currentPassword, currentUser.passwordHash, currentUser.salt)) {
+    let currentMatches = Boolean(currentPassword) && verifyPassword(currentPassword, currentUser.passwordHash, currentUser.salt);
+    if (!currentMatches && currentUser.mustChangeCredentials && currentPassword.trim().toLowerCase() === 'admin') {
+      currentMatches = verifyPassword('admin', currentUser.passwordHash, currentUser.salt);
+    }
+    if (!currentMatches) {
       return res.status(401).json({ error: 'La contraseña actual es incorrecta.' });
     }
 
@@ -556,6 +862,7 @@ async function startServer() {
     const username = typeof body.username === 'string' ? body.username.trim().toLowerCase() : '';
     const password = typeof body.password === 'string' ? body.password : '';
     const displayName = sanitizeInlineText(body.displayName, 80);
+    const rawEmail = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
     const role = typeof body.role === 'string' ? (body.role.trim() as UserRole) : 'user';
 
     if (!USERNAME_REGEX.test(username)) {
@@ -566,6 +873,10 @@ async function startServer() {
 
     if (!displayName) {
       return res.status(400).json({ error: 'El nombre completo del perfil es obligatorio.' });
+    }
+
+    if (rawEmail && (rawEmail.length > 100 || !EMAIL_REGEX.test(rawEmail))) {
+      return res.status(400).json({ error: 'El correo electrónico de Google no tiene un formato válido.' });
     }
 
     if (password.length < 6 || password.length > 128) {
@@ -580,11 +891,16 @@ async function startServer() {
       return res.status(409).json({ error: 'Ya existe un perfil con ese nombre de usuario.' });
     }
 
+    if (rawEmail && usersStore.some((u) => u.email && u.email.toLowerCase() === rawEmail)) {
+      return res.status(409).json({ error: 'Ese correo de Google ya está asignado a otro perfil.' });
+    }
+
     const { hash, salt } = hashPassword(password);
     const newUser: StoredUser = {
       id: `usr_${crypto.randomBytes(6).toString('hex')}`,
       username,
       displayName,
+      ...(rawEmail ? { email: rawEmail } : {}),
       role,
       passwordHash: hash,
       salt,
@@ -625,6 +941,21 @@ async function startServer() {
     if (typeof body.displayName === 'string') {
       const cleanName = sanitizeInlineText(body.displayName, 80);
       if (cleanName) target.displayName = cleanName;
+    }
+
+    if (typeof body.email === 'string') {
+      const nextEmail = body.email.trim().toLowerCase();
+      if (!nextEmail) {
+        delete target.email;
+      } else {
+        if (nextEmail.length > 100 || !EMAIL_REGEX.test(nextEmail)) {
+          return res.status(400).json({ error: 'El correo electrónico de Google no tiene un formato válido.' });
+        }
+        if (usersStore.some((u) => u.id !== target.id && u.email && u.email.toLowerCase() === nextEmail)) {
+          return res.status(409).json({ error: 'Ese correo de Google ya está asignado a otro perfil.' });
+        }
+        target.email = nextEmail;
+      }
     }
 
     if (typeof body.role === 'string') {
@@ -964,17 +1295,22 @@ Socios: ${gymContext.totalMembers}, Terminales: ${gymContext.terminalsCount}, In
   // Setup Vite development server or production static serving
   // HMR and Vite WebSockets are explicitly disabled in middleware mode so the
   // browser never attempts unproxied ws:// or wss:// connections on port 24678.
-  if (process.env.NODE_ENV !== 'production') {
-    const { createServer: createViteServer } = await import('vite');
-    const vite = await createViteServer({
-      server: { middlewareMode: true, hmr: false, ws: false, watch: null },
-      appType: 'spa',
-    });
+  const distDir = path.resolve(__dirname, 'dist');
+  const distIndexPath = path.join(distDir, 'index.html');
+  let viteMounted = false;
 
-    app.get('/@vite/client', (_req, res) => {
-      res.type('application/javascript; charset=utf-8');
-      res.setHeader('Cache-Control', 'no-cache');
-      res.send(`
+  if (process.env.NODE_ENV !== 'production') {
+    try {
+      const { createServer: createViteServer } = await import('vite');
+      const vite = await createViteServer({
+        server: { middlewareMode: true, hmr: false, ws: false, watch: null },
+        appType: 'spa',
+      });
+
+      app.get('/@vite/client', (_req, res) => {
+        res.type('application/javascript; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-cache');
+        res.send(`
 const sheetsMap = new Map();
 if ("document" in globalThis) {
   document.querySelectorAll("style[data-vite-dev-id]").forEach((el) => {
@@ -1038,13 +1374,22 @@ export function injectQuery(url, queryToInject) {
 
 export class ErrorOverlay extends HTMLElement {}
 `);
-    });
+      });
 
-    app.use(vite.middlewares);
-  } else {
-    app.use(express.static(path.resolve(__dirname, 'dist')));
+      app.use(vite.middlewares);
+      viteMounted = true;
+    } catch (err) {
+      console.warn('Vite dev middleware unavailable, falling back to static dist/:', err instanceof Error ? err.message : 'unknown');
+    }
+  }
+
+  if (!viteMounted) {
+    app.use(express.static(distDir));
     app.get('*', (_req, res) => {
-      res.sendFile(path.resolve(__dirname, 'dist', 'index.html'));
+      if (fs.existsSync(distIndexPath)) {
+        return res.sendFile(distIndexPath);
+      }
+      return res.status(503).send('Aplicación en preparación. Ejecuta la compilación e intenta nuevamente.');
     });
   }
 

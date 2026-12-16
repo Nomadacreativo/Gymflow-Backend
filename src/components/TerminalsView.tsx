@@ -162,7 +162,17 @@ export const TerminalsView: React.FC<TerminalsViewProps> = ({
 
         <div className="flex items-center gap-2.5 text-xs flex-wrap">
           <div className="px-3.5 py-1.5 rounded-full bg-[#140039] border border-[#35007f] text-[#c4c9ac]">
-            Latencia promedio: <span className="text-[#c3f400] font-mono font-bold">14ms</span>
+            Latencia promedio:{' '}
+            <span className="text-[#c3f400] font-mono font-bold">
+              {(() => {
+                const online = terminals.filter((t) => t.status === 'En línea');
+                if (online.length === 0) return '—';
+                const avg = Math.round(
+                  online.reduce((sum, t) => sum + (Number(t.lastPingMs) || 0), 0) / online.length
+                );
+                return `${avg}ms`;
+              })()}
+            </span>
           </div>
           <div className="px-3.5 py-1.5 rounded-full bg-[#140039] border border-[#35007f] text-[#c4c9ac]">
             Encriptación: <span className="text-white font-mono font-semibold">HMAC-SHA256</span>
@@ -171,6 +181,17 @@ export const TerminalsView: React.FC<TerminalsViewProps> = ({
       </div>
 
       {/* Terminals Grid */}
+      {terminals.length === 0 ? (
+        <div className="bg-[#290065] rounded-3xl p-12 text-center border border-[#35007f]/60 shadow-xl flex flex-col items-center justify-center gap-3">
+          <div className="w-16 h-16 rounded-3xl bg-[#140039] text-[#c3f400] flex items-center justify-center border border-[#35007f]">
+            <Router className="w-8 h-8" />
+          </div>
+          <h3 className="font-headline text-lg text-white">Sin terminales biométricas registradas</h3>
+          <p className="text-xs text-[#c4c9ac] max-w-md leading-relaxed">
+            Inicializa tu primera terminal ZKTeco SpeedFace o ProFace para habilitar el control de accesos Edge LAN.
+          </p>
+        </div>
+      ) : (
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
         {terminals.map((term) => (
           <div
@@ -243,6 +264,7 @@ export const TerminalsView: React.FC<TerminalsViewProps> = ({
           </div>
         ))}
       </div>
+      )}
 
       {/* Modal: INICIALIZACIÓN DE NUEVA TERMINAL */}
       {showInitModal && (

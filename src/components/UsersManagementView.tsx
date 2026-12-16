@@ -29,6 +29,8 @@ import {
 interface UsersManagementViewProps {
   currentUser: SystemUser;
   onCurrentUserUpdated: (user: SystemUser) => void;
+  onUsersChanged?: () => void;
+  onUserDeleted?: (id: string) => void;
 }
 
 const ROLE_LABELS: Record<UserRole, string> = {
@@ -46,6 +48,8 @@ const ROLE_DESCRIPTIONS: Record<UserRole, string> = {
 export const UsersManagementView: React.FC<UsersManagementViewProps> = ({
   currentUser,
   onCurrentUserUpdated,
+  onUsersChanged,
+  onUserDeleted,
 }) => {
   const [users, setUsers] = useState<SystemUser[]>([]);
   const [isLoadingList, setIsLoadingList] = useState(true);
@@ -64,6 +68,7 @@ export const UsersManagementView: React.FC<UsersManagementViewProps> = ({
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [newDisplayName, setNewDisplayName] = useState('');
   const [newUsername, setNewUsername] = useState('');
+  const [newEmail, setNewEmail] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [newRole, setNewRole] = useState<UserRole>('admin');
   const [isCreatingUser, setIsCreatingUser] = useState(false);
@@ -73,6 +78,7 @@ export const UsersManagementView: React.FC<UsersManagementViewProps> = ({
   const [editingUser, setEditingUser] = useState<SystemUser | null>(null);
   const [editDisplayName, setEditDisplayName] = useState('');
   const [editUsername, setEditUsername] = useState('');
+  const [editEmail, setEditEmail] = useState('');
   const [editRole, setEditRole] = useState<UserRole>('admin');
   const [editPassword, setEditPassword] = useState('');
   const [isUpdatingUser, setIsUpdatingUser] = useState(false);
@@ -134,6 +140,7 @@ export const UsersManagementView: React.FC<UsersManagementViewProps> = ({
         displayName: credDisplayName.trim(),
       });
       onCurrentUserUpdated(updated);
+      onUsersChanged?.();
       setCredCurrentPassword('');
       setCredNewPassword('');
       setCredConfirmPassword('');
@@ -163,13 +170,16 @@ export const UsersManagementView: React.FC<UsersManagementViewProps> = ({
       const created = await createSystemUser({
         displayName: newDisplayName.trim() || newUsername.trim(),
         username: newUsername.trim(),
+        ...(newEmail.trim() ? { email: newEmail.trim().toLowerCase() } : {}),
         password: newPassword,
         role: newRole,
       });
       setUsers((prev) => [...prev, created]);
+      onUsersChanged?.();
       setShowCreateModal(false);
       setNewDisplayName('');
       setNewUsername('');
+      setNewEmail('');
       setNewPassword('');
       setNewRole('admin');
       showToast('success', `Perfil @${created.username} (${ROLE_LABELS[created.role]}) creado correctamente.`);
@@ -184,6 +194,7 @@ export const UsersManagementView: React.FC<UsersManagementViewProps> = ({
     setEditingUser(u);
     setEditDisplayName(u.displayName);
     setEditUsername(u.username);
+    setEditEmail(u.email || '');
     setEditRole(u.role);
     setEditPassword('');
     setEditError(null);
@@ -204,6 +215,7 @@ export const UsersManagementView: React.FC<UsersManagementViewProps> = ({
       const updated = await updateSystemUser(editingUser.id, {
         displayName: editDisplayName.trim(),
         username: editUsername.trim(),
+        email: editEmail.trim().toLowerCase(),
         role: editRole,
         ...(editPassword ? { password: editPassword } : {}),
       });
@@ -211,6 +223,7 @@ export const UsersManagementView: React.FC<UsersManagementViewProps> = ({
       if (updated.id === currentUser.id) {
         onCurrentUserUpdated(updated);
       }
+      onUsersChanged?.();
       setEditingUser(null);
       showToast('success', `Perfil @${updated.username} actualizado.`);
     } catch (err: any) {
@@ -225,6 +238,7 @@ export const UsersManagementView: React.FC<UsersManagementViewProps> = ({
     try {
       const updated = await updateSystemUser(target.id, { active: !target.active });
       setUsers((prev) => prev.map((u) => (u.id === updated.id ? updated : u)));
+      onUsersChanged?.();
       showToast(
         'success',
         `Acceso de @${updated.username} ${updated.active ? 'activado' : 'suspendido'}.`
@@ -240,6 +254,7 @@ export const UsersManagementView: React.FC<UsersManagementViewProps> = ({
     try {
       await deleteSystemUser(userToDelete.id);
       setUsers((prev) => prev.filter((u) => u.id !== userToDelete.id));
+      onUserDeleted?.(userToDelete.id);
       showToast('success', `Perfil @${userToDelete.username} eliminado del sistema.`);
       setUserToDelete(null);
     } catch (err: any) {
@@ -566,7 +581,12 @@ export const UsersManagementView: React.FC<UsersManagementViewProps> = ({
                         </div>
                       </td>
                       <td className="py-4 px-6 font-mono text-xs text-[#eaddff]">
-                        @{u.username}
+                        <div>@{u.username}</div>
+                        {u.email && (
+                          <div className="text-[11px] text-[#00E5FF] mt-0.5 truncate max-w-[200px]" title={u.email}>
+                            {u.email}
+                          </div>
+                        )}
                       </td>
                       <td className="py-4 px-6">
                         <span
@@ -707,6 +727,20 @@ export const UsersManagementView: React.FC<UsersManagementViewProps> = ({
 
               <div>
                 <label className="block text-[10px] uppercase tracking-wider font-semibold text-[#c4c9ac] mb-1.5">
+                  Correo de Google (Opcional — para acceso con Google)
+                </label>
+                <input
+                  type="email"
+                  maxLength={100}
+                  value={newEmail}
+                  onChange={(e) => setNewEmail(e.target.value)}
+                  placeholder="ej. recepcion@gmail.com"
+                  className="w-full bg-[#140039] border border-[#35007f] rounded-2xl px-4 py-3 text-white text-sm focus:border-[#c3f400] outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[10px] uppercase tracking-wider font-semibold text-[#c4c9ac] mb-1.5">
                   Rol Asignado *
                 </label>
                 <select
@@ -815,6 +849,20 @@ export const UsersManagementView: React.FC<UsersManagementViewProps> = ({
                     <option value="superadmin">Super Administrador</option>
                   </select>
                 </div>
+              </div>
+
+              <div>
+                <label className="block text-[10px] uppercase tracking-wider font-semibold text-[#c4c9ac] mb-1.5">
+                  Correo de Google (Opcional — para acceso con Google)
+                </label>
+                <input
+                  type="email"
+                  maxLength={100}
+                  value={editEmail}
+                  onChange={(e) => setEditEmail(e.target.value)}
+                  placeholder="ej. correo@gmail.com"
+                  className="w-full bg-[#140039] border border-[#35007f] rounded-2xl px-4 py-3 text-white text-sm focus:border-[#c3f400] outline-none"
+                />
               </div>
 
               <div>

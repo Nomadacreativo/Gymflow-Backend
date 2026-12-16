@@ -38,9 +38,12 @@ import {
   updateTerminalInFirestore,
   addInstructorToFirestore,
   addAccessEventToFirestore,
-  checkFirestoreHasData
+  checkFirestoreHasData,
+  registerSuperAdminAndUsersInFirestore,
+  deleteSystemUserFromFirestore,
+  formatUserFriendlySyncError
 } from './lib/firestoreService';
-import { logoutSession } from './lib/authService';
+import { fetchSystemUsersDbRecords, logoutSession } from './lib/authService';
 import { clampText, generateSecureId, isValidEmail } from './lib/security';
 
 import { Sidebar } from './components/Sidebar';
@@ -164,7 +167,7 @@ export default function App() {
       setIsSyncing(false);
       if (!permissionNotified) {
         permissionNotified = true;
-        setCloudNotification(err.message);
+        setCloudNotification(formatUserFriendlySyncError(err));
         setTimeout(() => setCloudNotification(null), 5000);
       }
     };
@@ -208,14 +211,39 @@ export default function App() {
     };
   }, [user]);
 
+  // Automatically register Super Admin & system users in the persistent database once connected
+  const syncSystemUsersToDatabase = async (targetFirebaseUser?: User | null) => {
+    const activeFbUser = targetFirebaseUser ?? user;
+    if (!activeFbUser || !isSuperAdmin) return;
+    try {
+      const records = await fetchSystemUsersDbRecords();
+      await registerSuperAdminAndUsersInFirestore(activeFbUser, records);
+    } catch (err) {
+      console.warn('Error syncing system users to database:', err);
+    }
+  };
+
+  useEffect(() => {
+    if (!user || !isSuperAdmin) return;
+    void syncSystemUsersToDatabase(user);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.uid, isSuperAdmin]);
+
   // System Login / Logout Handlers
-  const handleSystemLogin = (loggedUser: SystemUser) => {
+  const handleSystemLogin = (loggedUser: SystemUser, firebaseUser?: User | null) => {
     setSystemUser(loggedUser);
+    if (firebaseUser) {
+      setUser(firebaseUser);
+    }
     setCurrentTab(loggedUser.role === 'superadmin' ? 'dashboard' : 'miembros');
     setIsMobileExecutivePreview(false);
     setIsMobileMenuOpen(false);
     setSearchQuery('');
-    setCloudNotification(`Sesión iniciada como ${loggedUser.displayName} (@${loggedUser.username}).`);
+    setCloudNotification(
+      firebaseUser
+        ? `Sesión iniciada con Google como ${loggedUser.displayName} (@${loggedUser.username}).`
+        : `Sesión iniciada como ${loggedUser.displayName} (@${loggedUser.username}).`
+    );
     setTimeout(() => setCloudNotification(null), 4000);
   };
 
@@ -245,7 +273,8 @@ export default function App() {
     try {
       const { user: loggedUser } = await loginWithGoogle();
       setUser(loggedUser);
-      setCloudNotification(`¡Sesión iniciada con Google (${loggedUser.email})! Base de datos y Google Calendar listos.`);
+      await syncSystemUsersToDatabase(loggedUser);
+      setCloudNotification(`¡Sesión iniciada con Google (${loggedUser.email})! Super Administrador y base de datos sincronizados.`);
       setTimeout(() => setCloudNotification(null), 4500);
     } catch (err) {
       console.error('Error in Google Login:', err);
@@ -491,7 +520,7 @@ export default function App() {
           />
         );
       case 'ventas':
-        return <SalesView />;
+        return <SalesView members={members} plans={plans} />;
       case 'miembros':
         return (
           <MembersView
@@ -525,6 +554,7 @@ export default function App() {
         return (
           <SubscriptionsView
             plans={plans}
+            members={members}
             onUpdatePlan={handleUpdatePlan}
             onAddNewPlan={handleAddNewPlan}
             readOnly={!isSuperAdmin}
@@ -561,6 +591,16 @@ export default function App() {
           <UsersManagementView
             currentUser={systemUser}
             onCurrentUserUpdated={setSystemUser}
+            onUsersChanged={() => {
+              void syncSystemUsersToDatabase();
+            }}
+            onUserDeleted={(deletedId) => {
+              if (user && isSuperAdmin) {
+                void deleteSystemUserFromFirestore(deletedId).catch((err) => {
+                  console.warn('Error removing user from database:', err);
+                });
+              }
+            }}
           />
         );
       default:

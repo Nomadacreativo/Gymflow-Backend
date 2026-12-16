@@ -64,8 +64,20 @@ export const InstructorsView: React.FC<InstructorsViewProps> = ({
 
   const filtered = instructors.filter(i => {
     if (filterSpecialty === 'Todas') return true;
-    return i.specialty.toLowerCase().includes(filterSpecialty.toLowerCase());
+    return (i.specialty || '').toLowerCase().includes(filterSpecialty.toLowerCase());
   });
+
+  const avgAttendance = instructors.length > 0
+    ? `${Math.round(
+        instructors.reduce((sum, i) => sum + (parseFloat(String(i.attendanceRate || '100')) || 100), 0) /
+          instructors.length
+      )}%`
+    : '0%';
+  const avgRating = instructors.length > 0
+    ? (
+        instructors.reduce((sum, i) => sum + (Number(i.rating) || 5), 0) / instructors.length
+      ).toFixed(1)
+    : '0.0';
 
   return (
     <div className="flex flex-col w-full gap-6 animate-in fade-in duration-300">
@@ -124,7 +136,7 @@ export const InstructorsView: React.FC<InstructorsViewProps> = ({
         <div className="bg-[#290065] rounded-3xl p-5 border border-[#35007f]/60 shadow-lg">
           <p className="text-[10px] font-semibold text-[#c4c9ac] uppercase tracking-wider mb-1">Ratio Asistencia Clases</p>
           <p className="font-headline text-2xl text-[#c3f400]">
-            {instructors.length > 0 ? '94.2%' : '0%'}
+            {avgAttendance}
           </p>
           <p className="text-xs text-[#c4c9ac] mt-2">Cumplimiento en sala</p>
         </div>
@@ -141,7 +153,7 @@ export const InstructorsView: React.FC<InstructorsViewProps> = ({
           <p className="text-[10px] font-semibold text-[#c4c9ac] uppercase tracking-wider mb-1">Calificación Promedio</p>
           <div className="flex items-center gap-2">
             <span className="font-headline text-2xl text-white">
-              {instructors.length > 0 ? '4.9' : '5.0'}
+              {avgRating}
             </span>
             <div className="flex text-[#c3f400]">
               <Star className="w-3.5 h-3.5 fill-current" />

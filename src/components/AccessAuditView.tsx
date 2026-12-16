@@ -31,8 +31,8 @@ export const AccessAuditView: React.FC<AccessAuditViewProps> = ({
   events,
   onAddSimulatedEvent,
   searchQuery = '',
-  terminalsCount = 6,
-  onlineTerminalsCount = 6,
+  terminalsCount = 0,
+  onlineTerminalsCount = 0,
 }) => {
   const [localSearch, setLocalSearch] = useState(searchQuery);
   const [terminalFilter, setTerminalFilter] = useState('Todas');
@@ -74,11 +74,11 @@ export const AccessAuditView: React.FC<AccessAuditViewProps> = ({
   const filteredLogs = events.filter((ev) => {
     const q = localSearch.toLowerCase().trim();
     const matchesQuery = !q || 
-      ev.memberName.toLowerCase().includes(q) || 
-      ev.memberId.toLowerCase().includes(q) || 
-      ev.terminal.toLowerCase().includes(q);
+      (ev.memberName || '').toLowerCase().includes(q) || 
+      (ev.memberId || '').toLowerCase().includes(q) || 
+      (ev.terminal || '').toLowerCase().includes(q);
 
-    const matchesTerminal = terminalFilter === 'Todas' || ev.terminal.toLowerCase().includes(terminalFilter.toLowerCase());
+    const matchesTerminal = terminalFilter === 'Todas' || (ev.terminal || '').toLowerCase().includes(terminalFilter.toLowerCase());
     const matchesStatus = statusFilter === 'Todos' || ev.status === statusFilter;
 
     return matchesQuery && matchesTerminal && matchesStatus;
@@ -323,7 +323,7 @@ export const AccessAuditView: React.FC<AccessAuditViewProps> = ({
                     <td className="py-4 px-4">
                       <div className="flex items-center gap-3">
                         <div className="w-8 h-8 rounded-full bg-[#35007f] flex items-center justify-center font-bold text-xs text-[#c3f400] border border-[#42009b]">
-                          {ev.memberName.charAt(0)}
+                          {(ev.memberName || '?').charAt(0)}
                         </div>
                         <div>
                           <p className="font-semibold text-white">{ev.memberName}</p>
@@ -370,19 +370,19 @@ export const AccessAuditView: React.FC<AccessAuditViewProps> = ({
             {totalPages > 1 && (
               <div className="flex items-center gap-1.5">
                 <button
-                  disabled={currentPage === 1}
-                  onClick={() => setCurrentPage(p => Math.max(1, p - 1))}
+                  disabled={safePage === 1}
+                  onClick={() => setCurrentPage(Math.max(1, safePage - 1))}
                   className="w-8 h-8 rounded-full bg-[#140039] flex items-center justify-center hover:bg-[#35007f] text-white disabled:opacity-40 transition-colors border border-[#35007f]"
                 >
                   <ChevronLeft className="w-4 h-4" />
                 </button>
                 <span className="px-3 py-1 bg-[#140039] rounded-full text-white font-mono text-xs">
-                  {currentPage} / {totalPages}
+                  {safePage} / {totalPages}
                 </span>
                 <button
-                  disabled={currentPage >= totalPages}
-                  onClick={() => setCurrentPage(p => Math.min(totalPages, p + 1))}
-                  className="w-8 h-8 rounded-full bg-[#140039] flex items-center justify-center hover:bg-[#35007f] text-white transition-colors border border-[#35007f]"
+                  disabled={safePage >= totalPages}
+                  onClick={() => setCurrentPage(Math.min(totalPages, safePage + 1))}
+                  className="w-8 h-8 rounded-full bg-[#140039] flex items-center justify-center hover:bg-[#35007f] text-white disabled:opacity-40 transition-colors border border-[#35007f]"
                 >
                   <ChevronRight className="w-4 h-4" />
                 </button>

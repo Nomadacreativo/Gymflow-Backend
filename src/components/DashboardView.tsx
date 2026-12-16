@@ -51,23 +51,26 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const displayActiveMembers = activeMembersList.length;
   const displaySuspendedMembers = members.filter((m) => m.status === 'Suspendido').length;
 
-  const normalizeMonthlyPrice = (planName: string): number => {
-    const matched = plans.find((p) => p.name.toLowerCase() === planName.toLowerCase());
+  const normalizeMonthlyPrice = (planName?: string): number => {
+    const safePlanName = typeof planName === 'string' ? planName.toLowerCase() : '';
+    if (!safePlanName) return 0;
+    const matched = plans.find((p) => (typeof p?.name === 'string' ? p.name.toLowerCase() : '') === safePlanName);
     if (!matched) return 0;
-    const periodLower = matched.period.toLowerCase();
+    const basePrice = Number(matched.price) || 0;
+    const periodLower = typeof matched.period === 'string' ? matched.period.toLowerCase() : '';
     if (periodLower.includes('año') || periodLower.includes('anual')) {
-      return Math.round(matched.price / 12);
+      return Math.round(basePrice / 12);
     }
     if (periodLower.includes('trimestr')) {
-      return Math.round(matched.price / 3);
+      return Math.round(basePrice / 3);
     }
     if (periodLower.includes('bimestr')) {
-      return Math.round(matched.price / 2);
+      return Math.round(basePrice / 2);
     }
     if (periodLower.includes('semestr')) {
-      return Math.round(matched.price / 6);
+      return Math.round(basePrice / 6);
     }
-    return matched.price;
+    return basePrice;
   };
 
   const displayMRR = activeMembersList.reduce((sum, m) => sum + normalizeMonthlyPrice(m.plan), 0);

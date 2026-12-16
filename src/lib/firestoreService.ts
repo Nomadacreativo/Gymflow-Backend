@@ -23,7 +23,8 @@ import {
   TerminalDevice, 
   Instructor, 
   AccessEvent, 
-  SystemAlert 
+  SystemAlert,
+  SystemUserDbRecord
 } from '../types';
 import { 
   initialPlans, 
@@ -40,26 +41,66 @@ export enum OperationType {
   WRITE = 'write',
 }
 
-export interface DataSyncErrorInfo {
+export interface FirestoreErrorInfo {
   error: string;
   operationType: OperationType;
   path: string | null;
-  authenticated: boolean;
+  authInfo: {
+    userId: string | undefined;
+    email: string | null | undefined;
+    emailVerified: boolean | undefined;
+    isAnonymous: boolean | undefined;
+    tenantId: string | null | undefined;
+    providerInfo: {
+      providerId: string;
+      displayName: string | null;
+      email: string | null;
+      photoUrl: string | null;
+    }[];
+  };
 }
 
 export function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null): never {
-  const errInfo: DataSyncErrorInfo = {
+  const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
+    authInfo: {
+      userId: auth.currentUser?.uid,
+      email: auth.currentUser?.email,
+      emailVerified: auth.currentUser?.emailVerified,
+      isAnonymous: auth.currentUser?.isAnonymous,
+      tenantId: auth.currentUser?.tenantId,
+      providerInfo:
+        auth.currentUser?.providerData.map((provider) => ({
+          providerId: provider.providerId,
+          displayName: provider.displayName,
+          email: provider.email,
+          photoUrl: provider.photoURL,
+        })) || [],
+    },
     operationType,
     path,
-    authenticated: Boolean(auth.currentUser),
   };
-  console.error('Data sync error:', errInfo.operationType, errInfo.path, errInfo.error);
-  throw new Error(
-    errInfo.error.includes('permission') || errInfo.error.includes('PERMISSION_DENIED')
-      ? 'Permisos insuficientes para acceder a los registros administrativos. Inicia sesión con una cuenta de administrador autorizada.'
-      : `Error al sincronizar datos (${operationType}).`
-  );
+  console.error('Firestore Error: ', JSON.stringify(errInfo));
+  throw new Error(JSON.stringify(errInfo));
+}
+
+export function formatUserFriendlySyncError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err || '');
+  try {
+    const parsed = JSON.parse(raw) as Partial<FirestoreErrorInfo>;
+    const detail = String(parsed.error || '');
+    if (detail.includes('permission') || detail.includes('PERMISSION_DENIED')) {
+      return 'Permisos insuficientes para acceder a los registros administrativos. Inicia sesión con una cuenta autorizada.';
+    }
+    if (parsed.operationType) {
+      return `Error al sincronizar datos con la base de datos (${parsed.operationType}).`;
+    }
+  } catch {
+    if (raw.includes('permission') || raw.includes('PERMISSION_DENIED')) {
+      return 'Permisos insuficientes para acceder a los registros administrativos. Inicia sesión con una cuenta autorizada.';
+    }
+  }
+  return 'No se pudo completar la sincronización con la base de datos. Intenta nuevamente.';
 }
 
 // Sanitizes ID for document keys (strictly alphanumeric, underscore, hyphen; max 128 chars)
@@ -481,3 +522,70 @@ export async function initializeDefaultCatalogsInFirestore(): Promise<void> {
     await addTerminalToFirestore(t);
   }
 }
+
+function sanitizeSystemUserPayload(record: SystemUserDbRecord): Record<string, unknown> {
+  return stripUndefined({
+    id: clampText(record.id, 64),
+    username: clampText(record.username, 40),
+    displayName: clampText(record.displayName, 80),
+    email: record.email ? clampText(record.email, 100) : undefined,
+    role: record.role === 'superadmin' || record.role === 'admin' ? record.role : 'user',
+    active: Boolean(record.active),
+    mustChangeCredentials:
+      typeof record.mustChangeCredentials === 'boolean' ? record.mustChangeCredentials : undefined,
+    passwordHash: clampText(record.passwordHash, 256),
+    salt: clampText(record.salt, 128),
+    createdAt: clampText(record.createdAt || new Date().toISOString(), 50),
+    updatedAt: record.updatedAt ? clampText(record.updatedAt, 50) : undefined,
+  });
+}
+
+// Registers the Super Admin RBAC record and syncs hashed system user accounts into the database
+export async function registerSuperAdminAndUsersInFirestore(
+  firebaseUser: User,
+  records: SystemUserDbRecord[]
+): Promise<void> {
+  const email = (firebaseUser.email || '').trim().toLowerCase();
+  const superAdmin = records.find((r) => r.role === 'superadmin') || records[0];
+
+  if (email === 'inoxone.art@gmail.com' && firebaseUser.uid) {
+    const adminDocId = sanitizeDocId(firebaseUser.uid);
+    const adminPath = `admins/${adminDocId}`;
+    try {
+      await setDoc(
+        doc(db, 'admins', adminDocId),
+        stripUndefined({
+          role: 'superadmin',
+          active: true,
+          email,
+          username: superAdmin ? clampText(superAdmin.username, 40) : 'admin',
+          displayName: superAdmin ? clampText(superAdmin.displayName, 80) : 'Super Administrador',
+          updatedAt: new Date().toISOString(),
+        })
+      );
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, adminPath);
+    }
+  }
+
+  for (const record of records) {
+    const docId = sanitizeDocId(record.id);
+    const userPath = `systemUsers/${docId}`;
+    try {
+      await setDoc(doc(db, 'systemUsers', docId), sanitizeSystemUserPayload(record));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, userPath);
+    }
+  }
+}
+
+export async function deleteSystemUserFromFirestore(id: string): Promise<void> {
+  const docId = sanitizeDocId(id);
+  const path = `systemUsers/${docId}`;
+  try {
+    await deleteDoc(doc(db, 'systemUsers', docId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+

@@ -56,9 +56,9 @@ export const MembersView: React.FC<MembersViewProps> = ({
     const q = localSearch.toLowerCase().trim();
     return members.filter((m) => {
       const matchesSearch = !q || 
-        m.name.toLowerCase().includes(q) || 
-        m.id.toLowerCase().includes(q) || 
-        m.email.toLowerCase().includes(q);
+        (m.name || '').toLowerCase().includes(q) || 
+        (m.id || '').toLowerCase().includes(q) || 
+        (m.email || '').toLowerCase().includes(q);
       
       const matchesStatus = statusFilter === 'Todos' || m.status === statusFilter;
       const matchesBio = bioFilter === 'Todos' || m.bioStatus === bioFilter;
@@ -437,18 +437,18 @@ export const MembersView: React.FC<MembersViewProps> = ({
             {totalPages > 1 && (
               <div className="flex items-center gap-1.5">
                 <button 
-                  disabled={currentPage === 1}
-                  onClick={() => setCurrentPage(p => Math.max(1, p - 1))}
+                  disabled={safePage === 1}
+                  onClick={() => setCurrentPage(Math.max(1, safePage - 1))}
                   className="w-8 h-8 rounded-full bg-[#290065] border border-[#35007f] flex items-center justify-center hover:bg-[#35007f] disabled:opacity-40 transition-colors text-white"
                 >
                   <ChevronLeft className="w-4 h-4" />
                 </button>
                 <span className="px-3 py-1 bg-[#290065] rounded-full text-white font-mono text-xs">
-                  {currentPage} / {totalPages}
+                  {safePage} / {totalPages}
                 </span>
                 <button 
-                  disabled={currentPage >= totalPages}
-                  onClick={() => setCurrentPage(p => Math.min(totalPages, p + 1))}
+                  disabled={safePage >= totalPages}
+                  onClick={() => setCurrentPage(Math.min(totalPages, safePage + 1))}
                   className="w-8 h-8 rounded-full bg-[#290065] border border-[#35007f] flex items-center justify-center hover:bg-[#35007f] disabled:opacity-40 transition-colors text-white"
                 >
                   <ChevronRight className="w-4 h-4" />
