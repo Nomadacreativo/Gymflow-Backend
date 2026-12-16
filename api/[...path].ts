@@ -1,16 +1,17 @@
-import { createApp } from '../server';
-
-// Reuse one initialized Express app per warm Vercel function instance.
-// All /api/* requests are forwarded to the existing Express routes.
-let appPromise: ReturnType<typeof createApp> | undefined;
+// Vercel catch-all API function. Import the Express app lazily so startup
+// failures are returned as JSON and recorded with their actual stack trace.
+let appPromise: Promise<any> | undefined;
 
 export default async function handler(req: any, res: any) {
   try {
-    appPromise ??= createApp();
+    appPromise ??= import('../server').then((module) => module.createApp());
     const app = await appPromise;
     return app(req, res);
   } catch (error) {
-    console.error('Gymflow API initialization failed:', error);
+    console.error(
+      'Gymflow API initialization failed:',
+      error instanceof Error ? error.stack || error.message : error
+    );
     if (!res.headersSent) {
       return res.status(503).json({
         error: 'El servicio de autenticación no está disponible temporalmente.',
