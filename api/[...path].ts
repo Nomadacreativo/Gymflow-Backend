@@ -1,10 +1,11 @@
-// Vercel catch-all API function. Import the Express app lazily so startup
-// failures are returned as JSON and recorded with their actual stack trace.
-let appPromise: Promise<any> | undefined;
+import { createApp } from '../server.js';
+
+// Reuse the initialized Express application in each warm serverless instance.
+let appPromise: ReturnType<typeof createApp> | undefined;
 
 export default async function handler(req: any, res: any) {
   try {
-    appPromise ??= import('../server.ts').then((module) => module.createApp());
+    appPromise ??= createApp();
     const app = await appPromise;
     return app(req, res);
   } catch (error) {
